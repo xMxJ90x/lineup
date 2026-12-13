@@ -4538,17 +4538,27 @@ async function startGameSession(){
 
 async function lockGameSession(){
   if(!activeGameSession) return;
-  const { error } = await sb.from('game_sessions')
-    .update({ status: 'locked' })
-    .eq('id', activeGameSession.id);
-  if(error){ toast(error.message, '✕'); return; }
+  let error = null;
+  try{
+    const res = await sb.rpc('lock_game_session', { p_id: activeGameSession.id });
+    error = res.error;
+  }catch(e){ error = e; }
+  if(error){
+    const res2 = await sb.from('game_sessions').update({ status: 'locked' }).eq('id', activeGameSession.id);
+    if(res2.error){ toast(res2.error.message, '✕'); return; }
+  }
   toast('Locked — wheel spinning on overlay', '✓');
   refreshGameStatus();
 }
 
 async function cancelGameSession(){
   if(!activeGameSession) return;
-  await sb.from('game_sessions').update({ status: 'done' }).eq('id', activeGameSession.id);
+  try{
+    await sb.rpc('finish_game_session', { p_id: activeGameSession.id, p_winner_name: null, p_winner_user_id: null });
+  }catch(e){}
+  try{
+    await sb.from('game_sessions').update({ status: 'done' }).eq('id', activeGameSession.id);
+  }catch(e){}
   activeGameSession = null;
   toast('Session cancelled', '✓');
   refreshGameStatus();

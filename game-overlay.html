@@ -509,23 +509,34 @@ async function startSessionFromChat(keyword, seconds){
 }
 
 async function lockSession(){
-  if(!session || session.status !== 'open') return;
+  if(!session || session.status !== 'open' || spinning) return;
   clearInterval(timerIv);
-  const { error } = await sb
-    .from('game_sessions')
-    .update({ status: 'locked' })
-    .eq('id', session.id);
-  if(error) toast('Lock failed: ' + error.message);
-  // Realtime will pick up the change; also force local
+  // Mark locked locally first so timer/UI don't re-fire
   session = { ...session, status: 'locked' };
+  // Prefer security-definer RPC (works from anon overlay); fall back to direct update
+  try{
+    const { error } = await sb.rpc('lock_game_session', { p_id: session.id });
+    if(error){
+      toast('lock rpc: ' + error.message);
+      await sb.from('game_sessions').update({ status: 'locked' }).eq('id', session.id);
+    }
+  }catch(e){
+    try{ await sb.from('game_sessions').update({ status: 'locked' }).eq('id', session.id); }catch(e2){}
+  }
   await loadEntries(session.id);
   if(entries.length) runWheel();
-  else toast('No one entered');
+  else {
+    toast('No one entered');
+    try{ await sb.rpc('finish_game_session', { p_id: session.id, p_winner_name: null, p_winner_user_id: null }); }catch(e){}
+    try{ await sb.from('game_sessions').update({ status: 'done' }).eq('id', session.id); }catch(e){}
+    applySession(null);
+  }
 }
 
 async function cancelSession(){
   if(!session) return;
-  await sb.from('game_sessions').update({ status: 'done' }).eq('id', session.id);
+  try{ await sb.rpc('finish_game_session', { p_id: session.id, p_winner_name: null, p_winner_user_id: null }); }catch(e){}
+  try{ await sb.from('game_sessions').update({ status: 'done' }).eq('id', session.id); }catch(e){}
   applySession(null);
 }
 
@@ -558,15 +569,30 @@ function runWheel(){
 
   drawAndSpin(players, winnerIdx, async () => {
     showWinner(winner.display_name);
-    // Persist result
+    lastHandledSessionId = session.id;
+    // Persist result via RPC so anon overlay can write under RLS
     try{
-      await sb.from('game_sessions').update({
-        status: 'done',
-        winner_name: winner.display_name,
-        winner_user_id: winner.user_id
-      }).eq('id', session.id);
-      lastHandledSessionId = session.id;
-    }catch(e){}
+      const { error } = await sb.rpc('finish_game_session', {
+        p_id: session.id,
+        p_winner_name: winner.display_name,
+        p_winner_user_id: winner.user_id
+      });
+      if(error){
+        await sb.from('game_sessions').update({
+          status: 'done',
+          winner_name: winner.display_name,
+          winner_user_id: winner.user_id
+        }).eq('id', session.id);
+      }
+    }catch(e){
+      try{
+        await sb.from('game_sessions').update({
+          status: 'done',
+          winner_name: winner.display_name,
+          winner_user_id: winner.user_id
+        }).eq('id', session.id);
+      }catch(e2){}
+    }
     spinning = false;
   });
 }

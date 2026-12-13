@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lineup Game Overlay</title>
+<style>
+  :root{
+    --accent:#FF5C39; --good:#3DDC97; --live:#FF3B5C; --gold:#FFB23D;
+    --bg:transparent; --ink:#0e0f14; --text:#fff; --dim:rgba(255,255,255,.65);
+  }
+  *{margin:0; padding:0; box-sizing:border-box}
+  html,body{
+    background:transparent !important;
+    overflow:hidden;
+    width:100%; height:100%;
+    font-family:'Segoe UI',system-ui,sans-serif;
+    color:var(--text);
+  }
+
+  #root{
+    position:fixed; inset:0;
+    display:flex; align-items:center; justify-content:center;
+    pointer-events:none;
+  }
+
+  /* ---- Entry panel (bottom-left style, good for OBS) ---- */
+  #panel{
+    position:fixed; left:24px; bottom:24px;
+    min-width:280px; max-width:380px;
+    background:linear-gradient(145deg, rgba(18,19,28,.94), rgba(28,22,40,.94));
+    border:1px solid rgba(255,255,255,.12);
+    border-radius:18px; padding:16px 18px;
+    box-shadow:0 14px 48px rgba(0,0,0,.55);
+    backdrop-filter:blur(8px);
+    opacity:0; transform:translateY(18px) scale(.97);
+    transition:opacity .4s ease, transform .4s ease;
+    pointer-events:auto;
+  }
+  #panel.show{opacity:1; transform:translateY(0) scale(1)}
+  #panel.hidden{display:none}
+
+  .panel-top{display:flex; align-items:center; gap:10px; margin-bottom:10px}
+  .live-dot{
+    width:10px; height:10px; border-radius:50%; background:var(--live);
+    box-shadow:0 0 0 0 rgba(255,59,92,.55); animation:pulse 1.8s infinite;
+  }
+  @keyframes pulse{
+    0%{box-shadow:0 0 0 0 rgba(255,59,92,.5)}
+    70%{box-shadow:0 0 0 10px rgba(255,59,92,0)}
+    100%{box-shadow:0 0 0 0 rgba(255,59,92,0)}
+  }
+  .panel-title{font-weight:800; font-size:16px; letter-spacing:-.02em}
+  .panel-title span{color:var(--accent)}
+  .panel-sub{font-size:12.5px; color:var(--dim); margin-top:2px}
+
+  .kw-row{
+    display:flex; align-items:center; gap:8px;
+    background:rgba(255,255,255,.06); border-radius:10px;
+    padding:9px 12px; margin:12px 0 10px;
+  }
+  .kw-label{font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em}
+  .kw-value{
+    font-family:ui-monospace,monospace; font-weight:700; font-size:15px;
+    color:var(--gold); margin-left:auto;
+  }
+
+  .stats{display:flex; gap:14px; margin-top:4px}
+  .stat{flex:1}
+  .stat-val{font-family:ui-monospace,monospace; font-weight:800; font-size:22px; line-height:1.1}
+  .stat-val.good{color:var(--good)}
+  .stat-lbl{font-size:11.5px; color:var(--dim); margin-top:2px}
+
+  .names{
+    margin-top:12px; max-height:120px; overflow:hidden;
+    display:flex; flex-wrap:wrap; gap:5px;
+  }
+  .name-chip{
+    font-size:11.5px; font-weight:600;
+    background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.1);
+    padding:3px 8px; border-radius:999px; color:rgba(255,255,255,.85);
+  }
+  .name-chip.more{color:var(--dim); border-style:dashed}
+
+  .brand{
+    margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,.1);
+    font-size:11px; color:rgba(255,255,255,.5); display:flex; align-items:center; gap:6px;
+  }
+  .brand .bd{width:6px; height:6px; border-radius:50%; background:var(--accent)}
+  .brand b{color:#fff} .brand b span{color:var(--accent)}
+
+  /* ---- Idle / waiting state ---- */
+  #idle{
+    position:fixed; left:24px; bottom:24px;
+    background:rgba(18,19,28,.75); border:1px solid rgba(255,255,255,.08);
+    border-radius:12px; padding:10px 14px; font-size:12.5px; color:var(--dim);
+    opacity:0; transition:opacity .3s;
+  }
+  #idle.show{opacity:1}
+
+  /* ---- Wheel stage ---- */
+  #wheelStage{
+    position:fixed; inset:0;
+    display:none; align-items:center; justify-content:center;
+    background:rgba(8,9,14,.55);
+    pointer-events:auto;
+  }
+  #wheelStage.show{display:flex}
+
+  .wheel-wrap{
+    position:relative;
+    width:min(520px, 88vw); height:min(520px, 88vw);
+  }
+  #wheelCanvas{width:100%; height:100%; display:block}
+  .pointer{
+    position:absolute; top:-6px; left:50%; transform:translateX(-50%);
+    width:0; height:0;
+    border-left:16px solid transparent;
+    border-right:16px solid transparent;
+    border-top:28px solid var(--accent);
+    filter:drop-shadow(0 4px 8px rgba(0,0,0,.5));
+    z-index:5;
+  }
+  .wheel-center{
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    width:72px; height:72px; border-radius:50%;
+    background:linear-gradient(145deg,#1a1c24,#12141c);
+    border:3px solid rgba(255,255,255,.2);
+    display:flex; align-items:center; justify-content:center;
+    font-weight:800; font-size:13px; color:var(--dim);
+    z-index:4; box-shadow:0 4px 20px rgba(0,0,0,.4);
+  }
+
+  #winnerBanner{
+    position:fixed; top:12%; left:50%; transform:translateX(-50%) scale(.9);
+    background:linear-gradient(135deg, rgba(20,21,30,.96), rgba(40,22,28,.96));
+    border:1px solid rgba(255,92,57,.45);
+    border-radius:20px; padding:22px 36px; text-align:center;
+    box-shadow:0 20px 60px rgba(0,0,0,.55);
+    opacity:0; transition:opacity .45s, transform .45s;
+    pointer-events:none; z-index:20;
+  }
+  #winnerBanner.show{opacity:1; transform:translateX(-50%) scale(1)}
+  #winnerBanner .wb-label{font-size:13px; color:var(--dim); text-transform:uppercase; letter-spacing:.08em; margin-bottom:6px}
+  #winnerBanner .wb-name{font-weight:900; font-size:clamp(28px,5vw,42px); letter-spacing:-.03em; color:#fff}
+  #winnerBanner .wb-name span{color:var(--accent)}
+  #winnerBanner .wb-sub{font-size:14px; color:var(--gold); margin-top:8px; font-weight:600}
+
+  /* debug toast */
+  #toast{
+    position:fixed; top:16px; right:16px;
+    background:rgba(20,21,30,.92); border:1px solid rgba(255,255,255,.12);
+    border-radius:10px; padding:8px 14px; font-size:12.5px; color:var(--dim);
+    opacity:0; transition:opacity .25s; pointer-events:none; z-index:50;
+  }
+  #toast.show{opacity:1}
+</style>
+</head>
+<body>
+
+<div id="root">
+  <div id="idle">Waiting for a game session…</div>
+
+  <div id="panel" class="hidden">
+    <div class="panel-top">
+      <div class="live-dot"></div>
+      <div>
+        <div class="panel-title">Line<span>up</span> Entry</div>
+        <div class="panel-sub" id="panelSub">Type the keyword to join</div>
+      </div>
+    </div>
+    <div class="kw-row">
+      <span class="kw-label">Keyword</span>
+      <span class="kw-value" id="kwValue">—</span>
+    </div>
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-val" id="timerVal">0:00</div>
+        <div class="stat-lbl">time left</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val good" id="countVal">0</div>
+        <div class="stat-lbl">entered</div>
+      </div>
+    </div>
+    <div class="names" id="namesList"></div>
+    <div class="brand"><span class="bd"></span>lineup · xmxj90x.github.io/lineup</div>
+  </div>
+
+  <div id="wheelStage">
+    <div class="wheel-wrap">
+      <div class="pointer"></div>
+      <canvas id="wheelCanvas" width="600" height="600"></canvas>
+      <div class="wheel-center">SPIN</div>
+    </div>
+  </div>
+
+  <div id="winnerBanner">
+    <div class="wb-label">Winner</div>
+    <div class="wb-name" id="winnerName">—</div>
+    <div class="wb-sub">Congrats!</div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+/* =========================================================
+   Lineup Game Overlay
+   URL: game-overlay.html?u=CHANNEL_LOGIN
+   Optional: &debug=1
+========================================================= */
+
+const SUPABASE_URL = 'https://pxitnueanibluylurfif.supabase.co';
+const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4aXRudWVhbmlibHV5bHVyZmlmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI0NTk3OTEsImV4cCI6MjA5ODAzNTc5MX0.M_fzzLm7nFACelBHM_BD1KXGa5yj9JAVECM3VNLSwng';
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
+
+const params = new URLSearchParams(location.search);
+const channel = (params.get('u') || '').trim().toLowerCase().replace(/^#/, '');
+const DEBUG = params.get('debug') === '1';
+
+const $ = id => document.getElementById(id);
+const panel = $('panel');
+const idle = $('idle');
+const wheelStage = $('wheelStage');
+const winnerBanner = $('winnerBanner');
+
+let session = null;          // current game_sessions row
+let entries = [];            // {user_id, display_name}
+let entryMap = new Map();    // user_id -> display_name (local dedupe)
+let timerIv = null;
+let chatWs = null;
+let chatReconnectTimer = null;
+let spinning = false;
+let lastHandledSessionId = null;
+
+function toast(msg){
+  if(!DEBUG) return;
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.classList.remove('show'), 2800);
+}
+
+function escapeHtml(s){
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function fmtTime(secs){
+  secs = Math.max(0, Math.floor(secs));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+/* ---------- Twitch IRC (anonymous read) ---------- */
+
+function connectChat(){
+  if(!channel) return;
+  if(chatWs && (chatWs.readyState === WebSocket.OPEN || chatWs.readyState === WebSocket.CONNECTING)) return;
+
+  try{
+    chatWs = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+  }catch(e){
+    toast('WS create failed');
+    scheduleReconnect();
+    return;
+  }
+
+  chatWs.onopen = () => {
+    // Anonymous justinfan nick — read-only
+    const nick = 'justinfan' + Math.floor(10000 + Math.random() * 80000);
+    chatWs.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+    chatWs.send('PASS SCHMOOPIIE');
+    chatWs.send('NICK ' + nick);
+    chatWs.send('JOIN #' + channel);
+    toast('Chat connected #' + channel);
+  };
+
+  chatWs.onmessage = (ev) => {
+    const raw = ev.data;
+    // Can be multiple lines
+    raw.split('\r\n').forEach(line => {
+      if(!line) return;
+      if(line.startsWith('PING')){
+        chatWs.send('PONG :tmi.twitch.tv');
+        return;
+      }
+      handleIrcLine(line);
+    });
+  };
+
+  chatWs.onclose = () => {
+    toast('Chat disconnected');
+    scheduleReconnect();
+  };
+  chatWs.onerror = () => {
+    try{ chatWs.close(); }catch(e){}
+  };
+}
+
+function scheduleReconnect(){
+  clearTimeout(chatReconnectTimer);
+  chatReconnectTimer = setTimeout(connectChat, 2500);
+}
+
+function handleIrcLine(line){
+  // Example:
+  // @badge-info=;badges=;...;user-id=123;display-name=Foo :foo!foo@foo.tmi.twitch.tv PRIVMSG #chan :hello !join
+  if(!line.includes(' PRIVMSG #')) return;
+
+  let tags = {};
+  let rest = line;
+  if(line.startsWith('@')){
+    const sp = line.indexOf(' ');
+    const tagStr = line.slice(1, sp);
+    rest = line.slice(sp + 1);
+    tagStr.split(';').forEach(p => {
+      const eq = p.indexOf('=');
+      if(eq > -1) tags[p.slice(0, eq)] = p.slice(eq + 1);
+    });
+  }
+
+  const privIdx = rest.indexOf('PRIVMSG #');
+  if(privIdx < 0) return;
+  const msgStart = rest.indexOf(':', privIdx);
+  if(msgStart < 0) return;
+  const text = rest.slice(msgStart + 1).trim();
+
+  const userId = tags['user-id'] || '';
+  const displayName = tags['display-name'] || tags['login'] || 'viewer';
+  if(!userId) return;
+
+  // Chat commands from the channel owner / mods (basic)
+  if(text.toLowerCase().startsWith('!lineup')){
+    handleChatCommand(text, tags);
+    return;
+  }
+
+  // Keyword entry
+  if(!session || session.status !== 'open') return;
+  const kw = (session.keyword || '').trim();
+  if(!kw) return;
+
+  // Case-insensitive; keyword must appear as a whole token or exact match
+  const lower = text.toLowerCase();
+  const kwLower = kw.toLowerCase();
+  const tokens = lower.split(/\s+/);
+  const matched = tokens.includes(kwLower) || lower === kwLower;
+  if(!matched) return;
+
+  addEntry(userId, displayName);
+}
+
+function handleChatCommand(text, tags){
+  // Only allow broadcaster (or for testing anyone when debug)
+  const isBroadcaster = (tags.badges || '').includes('broadcaster/');
+  if(!isBroadcaster && !DEBUG) return;
+
+  const parts = text.trim().split(/\s+/);
+  const cmd = (parts[1] || '').toLowerCase();
+
+  if(cmd === 'start'){
+    // !lineup start [keyword] [seconds]
+    const keyword = parts[2] || '!join';
+    const secs = parseInt(parts[3], 10) || 60;
+    startSessionFromChat(keyword, secs);
+  } else if(cmd === 'stop' || cmd === 'lock'){
+    lockSession();
+  } else if(cmd === 'cancel'){
+    cancelSession();
+  }
+}
+
+/* ---------- Entry management ---------- */
+
+async function addEntry(userId, displayName){
+  if(!session || session.status !== 'open') return;
+  if(entryMap.has(userId)) return;
+  if(entryMap.size >= (session.max_players || 50)) return;
+
+  entryMap.set(userId, displayName);
+  entries.push({ user_id: userId, display_name: displayName });
+  renderEntries();
+
+  // Persist (ignore duplicate errors from unique constraint)
+  try{
+    await sb.from('game_entries').insert({
+      session_id: session.id,
+      platform: 'twitch',
+      user_id: userId,
+      display_name: displayName
+    });
+  }catch(e){ /* unique violation is fine */ }
+}
+
+function renderEntries(){
+  $('countVal').textContent = entryMap.size;
+  const list = $('namesList');
+  const shown = entries.slice(-12).reverse();
+  let html = shown.map(e =>
+    `<span class="name-chip">${escapeHtml(e.display_name)}</span>`
+  ).join('');
+  if(entries.length > 12){
+    html += `<span class="name-chip more">+${entries.length - 12}</span>`;
+  }
+  list.innerHTML = html;
+}
+
+/* ---------- Session lifecycle ---------- */
+
+async function loadActiveSession(){
+  if(!channel) return null;
+  const { data, error } = await sb
+    .from('game_sessions')
+    .select('*')
+    .eq('twitch_login', channel)
+    .in('status', ['open', 'locked', 'playing'])
+    .order('created_at', { ascending: false })
+    .limit(1);
+  if(error){ toast('Session load err'); return null; }
+  return data && data[0] ? data[0] : null;
+}
+
+async function loadEntries(sessionId){
+  const { data } = await sb
+    .from('game_entries')
+    .select('user_id, display_name')
+    .eq('session_id', sessionId)
+    .order('entered_at', { ascending: true });
+  entries = data || [];
+  entryMap = new Map(entries.map(e => [e.user_id, e.display_name]));
+  renderEntries();
+}
+
+function applySession(s){
+  if(!s){
+    session = null;
+    panel.classList.add('hidden');
+    panel.classList.remove('show');
+    idle.classList.add('show');
+    wheelStage.classList.remove('show');
+    winnerBanner.classList.remove('show');
+    clearInterval(timerIv);
+    return;
+  }
+
+  // Avoid re-running wheel for same finished-ish session
+  if(s.id === lastHandledSessionId && s.status === 'done') return;
+
+  session = s;
+  idle.classList.remove('show');
+
+  if(s.status === 'open'){
+    showEntryPanel();
+    startTimerLoop();
+  } else if(s.status === 'locked' || s.status === 'playing'){
+    // Load entries then spin
+    loadEntries(s.id).then(() => {
+      if(entries.length === 0){
+        toast('No entries');
+        return;
+      }
+      if(!spinning) runWheel();
+    });
+  } else if(s.status === 'done'){
+    lastHandledSessionId = s.id;
+    // show winner if we have it
+    if(s.winner_name){
+      showWinner(s.winner_name);
+    }
+  }
+}
+
+function showEntryPanel(){
+  panel.classList.remove('hidden');
+  requestAnimationFrame(() => panel.classList.add('show'));
+  $('kwValue').textContent = session.keyword || '!join';
+  $('panelSub').textContent = 'Type the keyword in chat to enter';
+  renderEntries();
+}
+
+function startTimerLoop(){
+  clearInterval(timerIv);
+  timerIv = setInterval(() => {
+    if(!session || session.status !== 'open') return;
+    const ends = session.ends_at ? new Date(session.ends_at).getTime() : 0;
+    const left = ends ? (ends - Date.now()) / 1000 : 0;
+    $('timerVal').textContent = fmtTime(left);
+    if(left <= 0){
+      clearInterval(timerIv);
+      lockSession();
+    }
+  }, 250);
+}
+
+async function startSessionFromChat(keyword, seconds){
+  // Needs streamer to be logged in on main site ideally.
+  // For chat-command path we insert with streamer_id null if unknown,
+  // but RLS requires streamer_id = auth.uid(). So chat-start only works
+  // if the overlay somehow has a session — better driven from dashboard.
+  // We'll still try a best-effort insert for debug, and document that
+  // the panel is the primary start method.
+  toast('Start from dashboard is preferred (RLS)');
+  // Overlay can still lock/react; starting is done from the site panel.
+}
+
+async function lockSession(){
+  if(!session || session.status !== 'open') return;
+  clearInterval(timerIv);
+  const { error } = await sb
+    .from('game_sessions')
+    .update({ status: 'locked' })
+    .eq('id', session.id);
+  if(error) toast('Lock failed: ' + error.message);
+  // Realtime will pick up the change; also force local
+  session = { ...session, status: 'locked' };
+  await loadEntries(session.id);
+  if(entries.length) runWheel();
+  else toast('No one entered');
+}
+
+async function cancelSession(){
+  if(!session) return;
+  await sb.from('game_sessions').update({ status: 'done' }).eq('id', session.id);
+  applySession(null);
+}
+
+/* ---------- Spin wheel ---------- */
+
+const WHEEL_COLORS = [
+  '#FF5C39','#3DDC97','#A56BFF','#FFB23D','#5B8CFF',
+  '#FF3B5C','#53FC18','#FF8A65','#4DD0E1','#F06292',
+  '#AED581','#FFD54F','#81D4FA','#CE93D8','#FFAB91'
+];
+
+function pickWinnerIndex(n){
+  if(n <= 0) return 0;
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0] % n;
+}
+
+function runWheel(){
+  if(spinning || !entries.length) return;
+  spinning = true;
+  panel.classList.remove('show');
+  setTimeout(() => panel.classList.add('hidden'), 400);
+  wheelStage.classList.add('show');
+  winnerBanner.classList.remove('show');
+
+  const players = entries.slice(0, session.max_players || 50);
+  const winnerIdx = pickWinnerIndex(players.length);
+  const winner = players[winnerIdx];
+
+  drawAndSpin(players, winnerIdx, async () => {
+    showWinner(winner.display_name);
+    // Persist result
+    try{
+      await sb.from('game_sessions').update({
+        status: 'done',
+        winner_name: winner.display_name,
+        winner_user_id: winner.user_id
+      }).eq('id', session.id);
+      lastHandledSessionId = session.id;
+    }catch(e){}
+    spinning = false;
+  });
+}
+
+function drawAndSpin(players, winnerIdx, onDone){
+  const canvas = $('wheelCanvas');
+  const ctx = canvas.getContext('2d');
+  const size = canvas.width;
+  const cx = size / 2, cy = size / 2;
+  const radius = size / 2 - 12;
+  const n = players.length;
+  const arc = (Math.PI * 2) / n;
+
+  // Pointer is at top (angle -PI/2 in canvas coords where 0 is right)
+  // Slice i occupies [i*arc, (i+1)*arc) measured from angle 0 (east).
+  // We want the center of winner slice under the top pointer after spin.
+  const winnerCenter = winnerIdx * arc + arc / 2;
+  // Rotation so that winnerCenter lands at -PI/2 (top)
+  const targetAngle = -Math.PI / 2 - winnerCenter;
+  const spins = 5 + Math.random() * 3; // 5–8 full turns
+  const finalRotation = spins * Math.PI * 2 + targetAngle;
+
+  let rotation = 0;
+  const duration = 6200; // ms
+  const start = performance.now();
+
+  function easeOutCubic(t){ return 1 - Math.pow(1 - t, 3); }
+
+  function frame(now){
+    const t = Math.min(1, (now - start) / duration);
+    const e = easeOutCubic(t);
+    rotation = finalRotation * e;
+    paintWheel(ctx, players, rotation, cx, cy, radius, arc);
+    if(t < 1){
+      requestAnimationFrame(frame);
+    } else {
+      // settle
+      paintWheel(ctx, players, finalRotation, cx, cy, radius, arc);
+      setTimeout(onDone, 400);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+function paintWheel(ctx, players, rotation, cx, cy, radius, arc){
+  const n = players.length;
+  ctx.clearRect(0, 0, cx * 2, cy * 2);
+
+  // outer ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + 6, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,.12)';
+  ctx.fill();
+
+  for(let i = 0; i < n; i++){
+    const start = rotation + i * arc;
+    const end = start + arc;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius, start, end);
+    ctx.closePath();
+    ctx.fillStyle = WHEEL_COLORS[i % WHEEL_COLORS.length];
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.25)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // label
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(start + arc / 2);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${Math.max(11, Math.min(16, 220 / n))}px system-ui,sans-serif`;
+    ctx.shadowColor = 'rgba(0,0,0,.5)';
+    ctx.shadowBlur = 3;
+    const name = players[i].display_name;
+    const label = name.length > 14 ? name.slice(0, 13) + '…' : name;
+    ctx.fillText(label, radius - 14, 5);
+    ctx.restore();
+  }
+
+  // inner circle already drawn via CSS .wheel-center
+}
+
+function showWinner(name){
+  $('winnerName').innerHTML = escapeHtml(name);
+  winnerBanner.classList.add('show');
+  // Auto-hide after a while so stream can continue
+  setTimeout(() => {
+    winnerBanner.classList.remove('show');
+    wheelStage.classList.remove('show');
+    // return to idle until next session
+    applySession(null);
+  }, 10000);
+}
+
+/* ---------- Realtime + boot ---------- */
+
+async function boot(){
+  if(!channel){
+    idle.textContent = 'Add ?u=your_twitch_login to the overlay URL';
+    idle.classList.add('show');
+    return;
+  }
+
+  idle.textContent = 'Connecting…';
+  idle.classList.add('show');
+
+  connectChat();
+
+  // Initial session
+  const s = await loadActiveSession();
+  if(s){
+    await loadEntries(s.id);
+    applySession(s);
+  } else {
+    idle.textContent = 'Waiting for a game session…';
+  }
+
+  // Realtime on sessions for this channel
+  sb.channel('game-sessions-' + channel)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'game_sessions',
+      filter: 'twitch_login=eq.' + channel
+    }, payload => {
+      const row = payload.new || payload.old;
+      if(!row) return;
+      if(payload.eventType === 'DELETE'){
+        applySession(null);
+        return;
+      }
+      // Only care about latest non-done or just-finished
+      if(row.status === 'done' && row.id === lastHandledSessionId) return;
+      applySession(row);
+    })
+    .subscribe();
+
+  // Also listen for new entries to keep count in sync across clients
+  sb.channel('game-entries-feed')
+    .on('postgres_changes', {
+      event: 'INSERT',
+      schema: 'public',
+      table: 'game_entries'
+    }, payload => {
+      const row = payload.new;
+      if(!session || row.session_id !== session.id) return;
+      if(entryMap.has(row.user_id)) return;
+      entryMap.set(row.user_id, row.display_name);
+      entries.push({ user_id: row.user_id, display_name: row.display_name });
+      renderEntries();
+    })
+    .subscribe();
+}
+
+boot();
+</script>
+</body>
+</html>

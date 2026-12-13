@@ -4390,6 +4390,9 @@ function renderYouLevel(){
 }
 // ===== Chat game control (keyword entry + spin wheel) =====
 let activeGameSession = null;
+let gameStatusPoll = null;
+let gameRealtimeChan = null;
+let lastGameStatusToast = '';
 
 function gameChannelLogin(){
   if(!me) return '';
@@ -4405,7 +4408,32 @@ function showGameControl(){
   card.style.display = 'block';
   const urlEl = document.getElementById('gameOverlayUrl');
   if(urlEl) urlEl.value = overlayLinkFor(login, 'game-overlay.html');
+  ensureGameRealtime(login);
   refreshGameStatus();
+}
+
+function ensureGameRealtime(login){
+  if(!login || !sb) return;
+  // Re-subscribe if channel login changed
+  if(gameRealtimeChan && gameRealtimeChan._gameLogin === login) return;
+  try{ if(gameRealtimeChan) sb.removeChannel(gameRealtimeChan); }catch(e){}
+  gameRealtimeChan = sb.channel('site-game-sessions-' + login)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'game_sessions',
+      filter: 'twitch_login=eq.' + login
+    }, () => { refreshGameStatus(); })
+    .subscribe();
+  gameRealtimeChan._gameLogin = login;
+}
+
+function startGameStatusPoll(){
+  stopGameStatusPoll();
+  gameStatusPoll = setInterval(() => { refreshGameStatus(); }, 2000);
+}
+function stopGameStatusPoll(){
+  if(gameStatusPoll){ clearInterval(gameStatusPoll); gameStatusPoll = null; }
 }
 
 async function refreshGameStatus(){
@@ -4421,21 +4449,52 @@ async function refreshGameStatus(){
     activeGameSession = data && data[0] ? data[0] : null;
   }catch(e){ activeGameSession = null; }
 
+  // Also surface a just-finished session briefly (winner)
+  let finishedHint = '';
+  if(!activeGameSession){
+    try{
+      const { data: doneRows } = await sb.from('game_sessions')
+        .select('keyword, status, winner_name, created_at')
+        .eq('twitch_login', login)
+        .eq('status', 'done')
+        .order('created_at', { ascending:false })
+        .limit(1);
+      const d = doneRows && doneRows[0];
+      if(d && d.winner_name){
+        const age = Date.now() - new Date(d.created_at).getTime();
+        // show winner for ~2 minutes after finish
+        if(age < 120000) finishedHint = 'Last winner: ' + d.winner_name;
+      }
+    }catch(e){}
+  }
+
   const st = document.getElementById('gameStatus');
   const lockBtn = document.getElementById('gameLockBtn');
   const cancelBtn = document.getElementById('gameCancelBtn');
   const startBtn = document.getElementById('gameStartBtn');
   if(!st) return;
+
   if(activeGameSession){
-    st.textContent = 'Active: "' + activeGameSession.keyword + '" · ' + activeGameSession.status;
-    if(lockBtn) lockBtn.style.display = activeGameSession.status === 'open' ? 'inline-block' : 'none';
-    if(cancelBtn) cancelBtn.style.display = 'inline-block';
+    const status = activeGameSession.status;
+    let label = 'Active: "' + activeGameSession.keyword + '" · ' + status;
+    if(status === 'open' && activeGameSession.ends_at){
+      const left = Math.max(0, Math.ceil((new Date(activeGameSession.ends_at).getTime() - Date.now()) / 1000));
+      label += ' · ' + left + 's left';
+    }
+    if(status === 'locked' || status === 'playing'){
+      label = 'Spinning on overlay…';
+    }
+    st.textContent = label;
+    if(lockBtn) lockBtn.style.display = status === 'open' ? 'inline-block' : 'none';
+    if(cancelBtn) cancelBtn.style.display = status === 'open' ? 'inline-block' : 'none';
     if(startBtn) startBtn.style.display = 'none';
+    startGameStatusPoll();
   } else {
-    st.textContent = 'No active session';
+    st.textContent = finishedHint || 'No active session';
     if(lockBtn) lockBtn.style.display = 'none';
     if(cancelBtn) cancelBtn.style.display = 'none';
     if(startBtn) startBtn.style.display = 'inline-block';
+    stopGameStatusPoll();
   }
 }
 
@@ -4473,6 +4532,7 @@ async function startGameSession(){
   if(error){ toast('Could not start: ' + error.message, '✕'); return; }
   activeGameSession = data;
   toast('Entry open — viewers type ' + keyword + ' in chat', '✓');
+  ensureGameRealtime(login);
   refreshGameStatus();
 }
 

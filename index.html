@@ -1044,6 +1044,38 @@
         <button class="boost-btn" onclick="openOverlayModal()">Get my overlay link</button>
       </div>
 
+      <div class="panel" id="gameControlCard" style="display:none">
+        <h3>Chat game 🎮</h3>
+        <p class="rail-note" style="margin:0 0 12px">Viewers type a keyword in chat to enter. When time is up (or you lock), the spin wheel runs on the game overlay.</p>
+        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px">
+          <label style="flex:1; min-width:110px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Keyword</div>
+            <input id="gameKeyword" value="!join" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+          </label>
+          <label style="width:90px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Seconds</div>
+            <input id="gameSeconds" type="number" min="10" max="300" value="60" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+          </label>
+          <label style="width:90px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Max players</div>
+            <input id="gameMax" type="number" min="2" max="100" value="40" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+          </label>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px">
+          <button class="golive" id="gameStartBtn" onclick="startGameSession()">Start entry</button>
+          <button class="golive listed" id="gameLockBtn" style="display:none" onclick="lockGameSession()">Lock &amp; spin</button>
+          <button class="train-leave" id="gameCancelBtn" style="display:none" onclick="cancelGameSession()">Cancel</button>
+        </div>
+        <div id="gameStatus" style="font-size:13px; color:var(--dim); margin-bottom:10px">No active session</div>
+        <div class="overlay-link-row">
+          <input id="gameOverlayUrl" readonly placeholder="Game overlay URL">
+          <button onclick="copyOverlayLink('gameOverlayUrl')">Copy</button>
+        </div>
+        <div class="overlay-steps" style="margin-top:8px">
+          <b>OBS:</b> Browser source → paste URL → size about <b>1280×720</b> (or full canvas). Keep it on while you play.
+        </div>
+      </div>
+
       <div class="panel" id="referPanel" style="display:none">
         <h3>Invite &amp; earn <span class="refer-amt">+50 pts</span></h3>
         <p class="rail-note" style="margin:0 0 10px">Share your link — earn <b>50 points</b> when a friend joins and gets active on Lineup.</p>
@@ -1295,6 +1327,26 @@
             <li>Download the image above.</li>
             <li>On your channel page, scroll down and turn on <b>Edit Panels</b>.</li>
             <li>Add a panel, upload the image, and set its <b>link</b> to the URL above.</li>
+          </ol>
+        </div>
+      </div>
+    </details>
+
+    <details class="tool-acc">
+      <summary>🎮 Chat game wheel <span class="acc-hint">keyword entry + spin wheel overlay</span></summary>
+      <div class="acc-body">
+        <p class="rail-note" style="margin:0 0 10px">Start a round from the <b>Chat game</b> panel in the sidebar. Viewers type the keyword in Twitch chat to enter. This overlay shows the countdown and runs the spin wheel.</p>
+        <div class="overlay-link-row">
+          <input id="gameLink" readonly>
+          <button onclick="copyOverlayLink('gameLink')">Copy</button>
+        </div>
+        <div class="overlay-steps">
+          <b>Add it in OBS:</b>
+          <ol>
+            <li>Under <b>Sources</b>, click <b>+</b> → <b>Browser</b>.</li>
+            <li>Paste the link above into the <b>URL</b> field.</li>
+            <li>Set width <b>1280</b>, height <b>720</b> (or your canvas size) → <b>OK</b>.</li>
+            <li>Start a round from the sidebar Chat game panel while streaming.</li>
           </ol>
         </div>
       </div>
@@ -4060,8 +4112,8 @@ async function featureUser(username){
 }
 function renderTools(){
   const panel = document.getElementById('toolsPanel');
-  if(!panel) return;
-  panel.style.display = (me && me.username) ? 'block' : 'none';
+  if(panel) panel.style.display = (me && me.username) ? 'block' : 'none';
+  showGameControl();
 }
 function setPoints(newBal){
   newBal = newBal || 0;
@@ -4336,6 +4388,112 @@ function renderYouLevel(){
   if(_lastKnownLevel !== null && li.level > _lastKnownLevel) celebrateLevelUp(li.level);
   _lastKnownLevel = li.level;
 }
+// ===== Chat game control (keyword entry + spin wheel) =====
+let activeGameSession = null;
+
+function gameChannelLogin(){
+  if(!me) return '';
+  return (me.login || me.twitch_login || me.username || '').toLowerCase();
+}
+
+function showGameControl(){
+  const card = document.getElementById('gameControlCard');
+  if(!card) return;
+  const login = gameChannelLogin();
+  // Need Twitch-linked account to start (chat is Twitch)
+  if(!(me && me.username && login)){ card.style.display = 'none'; return; }
+  card.style.display = 'block';
+  const urlEl = document.getElementById('gameOverlayUrl');
+  if(urlEl) urlEl.value = overlayLinkFor(login, 'game-overlay.html');
+  refreshGameStatus();
+}
+
+async function refreshGameStatus(){
+  const login = gameChannelLogin();
+  if(!login) return;
+  try{
+    const { data } = await sb.from('game_sessions')
+      .select('*')
+      .eq('twitch_login', login)
+      .in('status', ['open','locked','playing'])
+      .order('created_at', { ascending:false })
+      .limit(1);
+    activeGameSession = data && data[0] ? data[0] : null;
+  }catch(e){ activeGameSession = null; }
+
+  const st = document.getElementById('gameStatus');
+  const lockBtn = document.getElementById('gameLockBtn');
+  const cancelBtn = document.getElementById('gameCancelBtn');
+  const startBtn = document.getElementById('gameStartBtn');
+  if(!st) return;
+  if(activeGameSession){
+    st.textContent = 'Active: "' + activeGameSession.keyword + '" · ' + activeGameSession.status;
+    if(lockBtn) lockBtn.style.display = activeGameSession.status === 'open' ? 'inline-block' : 'none';
+    if(cancelBtn) cancelBtn.style.display = 'inline-block';
+    if(startBtn) startBtn.style.display = 'none';
+  } else {
+    st.textContent = 'No active session';
+    if(lockBtn) lockBtn.style.display = 'none';
+    if(cancelBtn) cancelBtn.style.display = 'none';
+    if(startBtn) startBtn.style.display = 'inline-block';
+  }
+}
+
+async function startGameSession(){
+  if(!me || !authUid){ toast('Sign in with Twitch first', '✕'); return; }
+  const login = gameChannelLogin();
+  if(!login){ toast('Twitch login required — connect Twitch', '✕'); return; }
+
+  // Close any previous open sessions for this channel
+  try{
+    await sb.from('game_sessions')
+      .update({ status: 'done' })
+      .eq('twitch_login', login)
+      .in('status', ['open','locked','playing']);
+  }catch(e){}
+
+  const keyword = (document.getElementById('gameKeyword').value || '!join').trim();
+  const seconds = Math.max(10, Math.min(300, parseInt(document.getElementById('gameSeconds').value, 10) || 60));
+  const maxPlayers = Math.max(2, Math.min(100, parseInt(document.getElementById('gameMax').value, 10) || 40));
+  const now = new Date();
+  const ends = new Date(now.getTime() + seconds * 1000);
+
+  const { data, error } = await sb.from('game_sessions').insert({
+    streamer_id: authUid,
+    twitch_login: login,
+    keyword,
+    game_mode: 'wheel',
+    status: 'open',
+    entry_seconds: seconds,
+    max_players: maxPlayers,
+    started_at: now.toISOString(),
+    ends_at: ends.toISOString()
+  }).select().single();
+
+  if(error){ toast('Could not start: ' + error.message, '✕'); return; }
+  activeGameSession = data;
+  toast('Entry open — viewers type ' + keyword + ' in chat', '✓');
+  refreshGameStatus();
+}
+
+async function lockGameSession(){
+  if(!activeGameSession) return;
+  const { error } = await sb.from('game_sessions')
+    .update({ status: 'locked' })
+    .eq('id', activeGameSession.id);
+  if(error){ toast(error.message, '✕'); return; }
+  toast('Locked — wheel spinning on overlay', '✓');
+  refreshGameStatus();
+}
+
+async function cancelGameSession(){
+  if(!activeGameSession) return;
+  await sb.from('game_sessions').update({ status: 'done' }).eq('id', activeGameSession.id);
+  activeGameSession = null;
+  toast('Session cancelled', '✓');
+  refreshGameStatus();
+}
+
 function overlayLinkFor(username, page){
   const base = location.href.split('?')[0].split('#')[0].replace(/[^/]*$/, '');
   return base + (page || 'overlay.html') + '?u=' + encodeURIComponent(username);
@@ -4346,6 +4504,12 @@ function openOverlayModal(){
   document.getElementById('levelLink').value = overlayLinkFor(me.username, 'level.html');
   document.getElementById('panelLink').value = location.origin + location.pathname + '?u=' + encodeURIComponent(me.username);
   document.getElementById('tcgLink').value = location.href.split('?')[0].split('#')[0].replace(/[^/]*$/, '') + 'tcg-tracker.html';
+  const gl = document.getElementById('gameLink');
+  if(gl){
+    // Prefer Twitch login for chat channel; fall back to Lineup username
+    const chan = (me.login || me.twitch_login || me.username || '').toLowerCase();
+    gl.value = overlayLinkFor(chan, 'game-overlay.html');
+  }
   document.getElementById('overlayModal').style.display = 'flex';
   lockScroll(true);
   drawTwitchPanel();

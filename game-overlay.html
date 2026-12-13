@@ -512,6 +512,7 @@ function applySession(s){
     else allowSet = null;
     startTimerLoop();
   } else if(s.status === 'locked' || s.status === 'playing'){
+    if(spinning) return;
     loadEntries(s.id).then(() => {
       if(entries.length === 0){
         toast('No entries');
@@ -566,24 +567,28 @@ async function startSessionFromChat(keyword, seconds){
 async function lockSession(){
   if(!session || session.status !== 'open' || spinning) return;
   clearInterval(timerIv);
-  // Mark locked locally first so timer/UI don't re-fire
+  const sid = session.id;
   session = { ...session, status: 'locked' };
-  // Prefer security-definer RPC (works from anon overlay); fall back to direct update
   try{
-    const { error } = await sb.rpc('lock_game_session', { p_id: session.id });
+    const { error } = await sb.rpc('lock_game_session', { p_id: sid });
     if(error){
       toast('lock rpc: ' + error.message);
-      await sb.from('game_sessions').update({ status: 'locked' }).eq('id', session.id);
+      await sb.from('game_sessions').update({ status: 'locked' }).eq('id', sid);
     }
   }catch(e){
-    try{ await sb.from('game_sessions').update({ status: 'locked' }).eq('id', session.id); }catch(e2){}
+    try{ await sb.from('game_sessions').update({ status: 'locked' }).eq('id', sid); }catch(e2){}
   }
-  await loadEntries(session.id);
+  // Refresh session row so game_mode / filters are current
+  try{
+    const { data } = await sb.from('game_sessions').select('*').eq('id', sid).single();
+    if(data) session = { ...data, status: 'locked' };
+  }catch(e){}
+  await loadEntries(sid);
   if(entries.length) runGame();
   else {
     toast('No one entered');
-    try{ await sb.rpc('finish_game_session', { p_id: session.id, p_winner_name: null, p_winner_user_id: null }); }catch(e){}
-    try{ await sb.from('game_sessions').update({ status: 'done' }).eq('id', session.id); }catch(e){}
+    try{ await sb.rpc('finish_game_session', { p_id: sid, p_winner_name: null, p_winner_user_id: null }); }catch(e){}
+    try{ await sb.from('game_sessions').update({ status: 'done' }).eq('id', sid); }catch(e){}
     applySession(null);
   }
 }
@@ -611,8 +616,10 @@ function pickWinnerIndex(n){
 }
 
 function runGame(){
-  const mode = (session && session.game_mode) || 'wheel';
-  if(mode === 'marble') runMarbleRace();
+  if(spinning || !entries.length) return;
+  const mode = String((session && session.game_mode) || 'wheel').toLowerCase().trim();
+  toast('Starting ' + mode + ' · ' + entries.length + ' players');
+  if(mode === 'marble' || mode === 'marbles' || mode === 'race') runMarbleRace();
   else runWheel();
 }
 
@@ -664,117 +671,142 @@ function runWheel(){
 
 function runMarbleRace(){
   if(spinning || !entries.length) return;
+  const canvas = $('marbleCanvas');
+  if(!marbleStage || !canvas){
+    toast('Marble UI missing — falling back to wheel');
+    runWheel();
+    return;
+  }
   spinning = true;
   panel.classList.remove('show');
-  setTimeout(() => panel.classList.add('hidden'), 400);
+  setTimeout(() => panel.classList.add('hidden'), 300);
   wheelStage.classList.remove('show');
-  marbleStage.classList.add('show');
   winnerBanner.classList.remove('show');
+  marbleStage.classList.add('show');
 
-  const players = entries.slice(0, Math.min(session.max_players || 40, 40));
+  const players = entries.slice(0, Math.min(Number(session.max_players) || 40, 40));
   const winnerIdx = pickWinnerIndex(players.length);
   const winner = players[winnerIdx];
 
-  animateMarbles(players, winnerIdx, async () => {
-    showWinner(winner.display_name);
-    await persistWinner(winner);
-    spinning = false;
+  // Wait a frame so the stage is visible / laid out in OBS
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      try{
+        animateMarbles(players, winnerIdx, async () => {
+          showWinner(winner.display_name);
+          await persistWinner(winner);
+          spinning = false;
+        });
+      }catch(err){
+        toast('Marble error: ' + (err && err.message ? err.message : err));
+        spinning = false;
+        runWheel();
+      }
+    });
   });
 }
 
 function animateMarbles(players, winnerIdx, onDone){
   const canvas = $('marbleCanvas');
   const ctx = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height;
+  // Backing store resolution
+  const W = 900, H = 420;
+  canvas.width = W;
+  canvas.height = H;
   const finishX = W * 0.88;
   const n = players.length;
   const colors = WHEEL_COLORS;
 
-  // Lane layout
-  const padY = 36;
-  const laneH = (H - padY * 2) / Math.max(n, 1);
-  const marbles = players.map((p, i) => {
-    const speed = 0.55 + Math.random() * 0.55; // base
-    return {
-      name: p.display_name,
-      color: colors[i % colors.length],
-      x: 40 + Math.random() * 30,
-      y: padY + laneH * i + laneH / 2,
-      r: Math.max(7, Math.min(14, laneH * 0.28)),
-      speed,
-      wobble: Math.random() * Math.PI * 2,
-      finished: false,
-      tFinish: 0
-    };
-  });
+  const padY = 28;
+  const laneH = Math.max(18, (H - padY * 2) / Math.max(n, 1));
+  const marbles = players.map((p, i) => ({
+    name: p.display_name || ('P' + (i + 1)),
+    color: colors[i % colors.length],
+    x: 50,
+    y: padY + laneH * i + laneH / 2,
+    r: Math.max(8, Math.min(16, laneH * 0.32)),
+    wobble: Math.random() * Math.PI * 2,
+    tFinish: 0
+  }));
 
-  // Pre-determine durations so winner finishes first
-  const raceMs = 7000 + Math.random() * 1500;
-  const winnerFinishAt = raceMs * (0.78 + Math.random() * 0.08);
+  const winnerFinishAt = 5500 + Math.random() * 1000;
   marbles.forEach((m, i) => {
-    if(i === winnerIdx) m.tFinish = winnerFinishAt;
-    else m.tFinish = winnerFinishAt + 400 + Math.random() * 2200;
+    m.tFinish = (i === winnerIdx)
+      ? winnerFinishAt
+      : winnerFinishAt + 500 + Math.random() * 2500;
   });
 
   const start = performance.now();
   let doneCalled = false;
 
-  function easeOut(t){ return 1 - Math.pow(1 - Math.min(1, t), 2.2); }
+  function easeOut(t){
+    t = Math.min(1, Math.max(0, t));
+    return 1 - Math.pow(1 - t, 2.4);
+  }
 
   function frame(now){
     const elapsed = now - start;
     ctx.clearRect(0, 0, W, H);
 
-    // track bg lines
-    ctx.strokeStyle = 'rgba(255,255,255,.06)';
-    ctx.lineWidth = 1;
-    for(let i = 0; i <= n; i++){
-      const y = padY + laneH * i;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    // Track background
+    ctx.fillStyle = '#141a26';
+    ctx.fillRect(0, 0, W, H);
+
+    // Lane stripes
+    for(let i = 0; i < n; i++){
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,.03)' : 'rgba(0,0,0,.12)';
+      ctx.fillRect(0, padY + laneH * i, W, laneH);
     }
 
-    // finish line drawn in CSS; soft glow here
-    ctx.fillStyle = 'rgba(255,255,255,.04)';
-    ctx.fillRect(finishX - 6, 0, 12, H);
+    // Finish line
+    ctx.fillStyle = 'rgba(255,255,255,.15)';
+    for(let y = 0; y < H; y += 16){
+      ctx.fillRect(finishX - 2, y, 4, 10);
+    }
+    ctx.fillStyle = 'rgba(255,92,57,.35)';
+    ctx.fillRect(finishX - 5, 0, 10, H);
+
+    // Start label
+    ctx.fillStyle = 'rgba(255,255,255,.5)';
+    ctx.font = '700 13px system-ui,sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('Marble race', 14, 18);
 
     let allDone = true;
-    marbles.forEach((m, i) => {
+    marbles.forEach((m) => {
       const t = Math.min(1, elapsed / m.tFinish);
+      if(t < 1) allDone = false;
       const e = easeOut(t);
-      // progress 0→1 maps to x from start to finishX
-      m.x = 40 + (finishX - 40 - m.r) * e;
-      m.wobble += 0.12;
-      const y = m.y + Math.sin(m.wobble) * Math.min(3, laneH * 0.08);
+      m.x = 50 + (finishX - 50 - m.r) * e;
+      m.wobble += 0.15;
+      const y = m.y + Math.sin(m.wobble) * Math.min(4, laneH * 0.1);
 
-      // marble
+      // Name on left
+      ctx.font = '600 12px system-ui,sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.textAlign = 'left';
+      const label = m.name.length > 18 ? m.name.slice(0, 17) + '…' : m.name;
+      ctx.fillText(label, 10, m.y + 4);
+
+      // Marble body
       ctx.beginPath();
       ctx.arc(m.x, y, m.r, 0, Math.PI * 2);
-      const grd = ctx.createRadialGradient(m.x - m.r * 0.3, y - m.r * 0.3, 1, m.x, y, m.r);
-      grd.addColorStop(0, '#fff');
-      grd.addColorStop(0.35, m.color);
-      grd.addColorStop(1, '#000');
+      const grd = ctx.createRadialGradient(m.x - m.r * 0.35, y - m.r * 0.35, 1, m.x, y, m.r);
+      grd.addColorStop(0, '#ffffff');
+      grd.addColorStop(0.4, m.color);
+      grd.addColorStop(1, '#111');
       ctx.fillStyle = grd;
       ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,.35)';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(0,0,0,.4)';
       ctx.stroke();
-
-      // name
-      ctx.font = '600 11px system-ui,sans-serif';
-      ctx.fillStyle = 'rgba(255,255,255,.85)';
-      ctx.textAlign = 'left';
-      ctx.fillText(m.name.length > 16 ? m.name.slice(0, 15) + '…' : m.name, 8, m.y + 4);
-
-      if(t < 1) allDone = false;
-      else m.finished = true;
     });
 
     if(!allDone){
       requestAnimationFrame(frame);
     } else if(!doneCalled){
       doneCalled = true;
-      // hold a beat then finish
-      setTimeout(onDone, 500);
+      setTimeout(onDone, 600);
     }
   }
   requestAnimationFrame(frame);

@@ -99,31 +99,45 @@
   #idle.show{opacity:1}
 
   /* ---- Wheel stage ---- */
-  #wheelStage, #marbleStage{
+  #wheelStage{
     position:fixed; inset:0;
     display:none; align-items:center; justify-content:center;
     background:rgba(8,9,14,.55);
     pointer-events:auto;
+    z-index:30;
   }
-  #wheelStage.show, #marbleStage.show{display:flex}
-  .marble-wrap{
-    position:relative;
-    width:min(900px, 96vw); height:min(420px, 50vw);
-    background:linear-gradient(180deg, #1a2030 0%, #12161f 100%);
-    border:1px solid rgba(255,255,255,.12);
-    border-radius:18px; overflow:hidden;
-    box-shadow:0 20px 60px rgba(0,0,0,.5);
+  #wheelStage.show{display:flex}
+  #marbleStage{
+    position:fixed; inset:0;
+    display:none;
+    background:rgba(6,8,14,.72);
+    pointer-events:auto;
+    z-index:30;
   }
-  #marbleCanvas{width:100%; height:100%; display:block}
-  .finish-line{
-    position:absolute; right:12%; top:0; bottom:0; width:3px;
-    background:repeating-linear-gradient(180deg,#fff 0 8px, #111 8px 16px);
-    opacity:.85; z-index:2;
+  #marbleStage.show{display:block}
+  #marbleCanvas{
+    position:absolute; inset:0;
+    width:100% !important; height:100% !important;
+    display:block;
   }
-  .marble-label{
-    position:absolute; left:16px; top:12px; font-size:13px; font-weight:700;
-    color:rgba(255,255,255,.7); z-index:3;
+  #marbleHud{
+    position:absolute; left:16px; top:14px; z-index:5;
+    font-weight:800; font-size:15px; color:#fff;
+    text-shadow:0 2px 8px rgba(0,0,0,.6);
   }
+  #marbleHud span{color:var(--accent)}
+  #marbleLb{
+    position:absolute; right:14px; top:14px; z-index:5;
+    background:rgba(12,14,22,.82); border:1px solid rgba(255,255,255,.12);
+    border-radius:12px; padding:10px 12px; min-width:160px;
+    font-size:12px; color:#fff;
+  }
+  #marbleLb .lb-title{font-weight:800; font-size:11px; color:rgba(255,255,255,.55);
+    text-transform:uppercase; letter-spacing:.06em; margin-bottom:6px}
+  #marbleLb .lb-row{display:flex; gap:8px; padding:3px 0; font-weight:600}
+  #marbleLb .lb-row .pos{width:18px; color:rgba(255,255,255,.45); font-family:ui-monospace,monospace}
+  #marbleLb .lb-row.lead{color:var(--gold)}
+
 
   .wheel-wrap{
     position:relative;
@@ -214,11 +228,9 @@
   </div>
 
   <div id="marbleStage">
-    <div class="marble-wrap">
-      <div class="marble-label">Marble race</div>
-      <div class="finish-line"></div>
-      <canvas id="marbleCanvas" width="900" height="420"></canvas>
-    </div>
+    <canvas id="marbleCanvas" width="1280" height="720"></canvas>
+    <div id="marbleHud">Marble <span>race</span></div>
+    <div id="marbleLb"><div class="lb-title">Standings</div><div id="marbleLbBody"></div></div>
   </div>
 
   <div id="winnerBanner">
@@ -263,13 +275,14 @@ let chatReconnectTimer = null;
 let spinning = false;
 let lastHandledSessionId = null;
 
-function toast(msg){
-  if(!DEBUG) return;
+function toast(msg, force){
+  if(!DEBUG && !force) return;
   const t = $('toast');
+  if(!t) return;
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(t._t);
-  t._t = setTimeout(() => t.classList.remove('show'), 2800);
+  t._t = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
 function escapeHtml(s){
@@ -507,6 +520,9 @@ function applySession(s){
   idle.classList.remove('show');
 
   if(s.status === 'open'){
+    spinning = false;
+    if(marbleStage) marbleStage.classList.remove('show');
+    wheelStage.classList.remove('show');
     showEntryPanel();
     if((s.entry_filter || '') === 'followers') loadAllowlist(s.id);
     else allowSet = null;
@@ -618,7 +634,7 @@ function pickWinnerIndex(n){
 function runGame(){
   if(spinning || !entries.length) return;
   const mode = String((session && session.game_mode) || 'wheel').toLowerCase().trim();
-  toast('Starting ' + mode + ' · ' + entries.length + ' players');
+  toast('Starting ' + mode + ' · ' + entries.length + ' players', true);
   if(mode === 'marble' || mode === 'marbles' || mode === 'race') runMarbleRace();
   else runWheel();
 }
@@ -673,140 +689,248 @@ function runMarbleRace(){
   if(spinning || !entries.length) return;
   const canvas = $('marbleCanvas');
   if(!marbleStage || !canvas){
-    toast('Marble UI missing — falling back to wheel');
+    toast('Marble UI missing — falling back to wheel', true);
     runWheel();
     return;
   }
   spinning = true;
   panel.classList.remove('show');
-  setTimeout(() => panel.classList.add('hidden'), 300);
+  setTimeout(() => panel.classList.add('hidden'), 200);
   wheelStage.classList.remove('show');
   winnerBanner.classList.remove('show');
   marbleStage.classList.add('show');
 
-  const players = entries.slice(0, Math.min(Number(session.max_players) || 40, 40));
+  const players = entries.slice(0, Math.min(Number(session && session.max_players) || 40, 40));
   const winnerIdx = pickWinnerIndex(players.length);
   const winner = players[winnerIdx];
+  toast('Marble race · ' + players.length + ' players', true);
 
-  // Wait a frame so the stage is visible / laid out in OBS
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      try{
-        animateMarbles(players, winnerIdx, async () => {
-          showWinner(winner.display_name);
-          await persistWinner(winner);
-          spinning = false;
-        });
-      }catch(err){
-        toast('Marble error: ' + (err && err.message ? err.message : err));
+  // Fit canvas to viewport (OBS browser source size)
+  const fit = () => {
+    const w = Math.max(640, window.innerWidth || 1280);
+    const h = Math.max(360, window.innerHeight || 720);
+    canvas.width = w;
+    canvas.height = h;
+  };
+  fit();
+
+  setTimeout(() => {
+    try{
+      animateMarbles(players, winnerIdx, async () => {
+        showWinner(winner.display_name);
+        await persistWinner(winner);
         spinning = false;
-        runWheel();
-      }
-    });
-  });
+      });
+    }catch(err){
+      toast('Marble error: ' + (err && err.message ? err.message : err));
+      spinning = false;
+      marbleStage.classList.remove('show');
+      runWheel();
+    }
+  }, 80);
 }
 
 function animateMarbles(players, winnerIdx, onDone){
   const canvas = $('marbleCanvas');
   const ctx = canvas.getContext('2d');
-  // Backing store resolution
-  const W = 900, H = 420;
-  canvas.width = W;
-  canvas.height = H;
-  const finishX = W * 0.88;
-  const n = players.length;
+  const lbBody = $('marbleLbBody');
+  let W = canvas.width, H = canvas.height;
+
+  // Build a downhill zig-zag track as polyline checkpoints
+  // Marbles progress along path distance 0 → pathLen
+  const marginX = Math.max(40, W * 0.06);
+  const topY = H * 0.12;
+  const botY = H * 0.88;
+  const rows = 6;
+  const pts = [];
+  for(let r = 0; r <= rows; r++){
+    const y = topY + (botY - topY) * (r / rows);
+    const left = (r % 2 === 0);
+    pts.push({ x: left ? marginX : (W - marginX), y });
+    if(r < rows){
+      pts.push({ x: left ? (W - marginX) : marginX, y: topY + (botY - topY) * ((r + 0.5) / rows) });
+    }
+  }
+  // cumulative lengths
+  const segLen = [];
+  let pathLen = 0;
+  for(let i = 0; i < pts.length - 1; i++){
+    const dx = pts[i+1].x - pts[i].x, dy = pts[i+1].y - pts[i].y;
+    const L = Math.hypot(dx, dy);
+    segLen.push(L);
+    pathLen += L;
+  }
+
+  function posAt(dist){
+    dist = Math.max(0, Math.min(pathLen, dist));
+    let d = dist;
+    for(let i = 0; i < segLen.length; i++){
+      if(d <= segLen[i] || i === segLen.length - 1){
+        const t = segLen[i] ? (d / segLen[i]) : 0;
+        const a = pts[i], b = pts[i+1];
+        return {
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t,
+          ang: Math.atan2(b.y - a.y, b.x - a.x)
+        };
+      }
+      d -= segLen[i];
+    }
+    return { x: pts[pts.length-1].x, y: pts[pts.length-1].y, ang: 0 };
+  }
+
   const colors = WHEEL_COLORS;
-
-  const padY = 28;
-  const laneH = Math.max(18, (H - padY * 2) / Math.max(n, 1));
-  const marbles = players.map((p, i) => ({
-    name: p.display_name || ('P' + (i + 1)),
-    color: colors[i % colors.length],
-    x: 50,
-    y: padY + laneH * i + laneH / 2,
-    r: Math.max(8, Math.min(16, laneH * 0.32)),
-    wobble: Math.random() * Math.PI * 2,
-    tFinish: 0
-  }));
-
-  const winnerFinishAt = 5500 + Math.random() * 1000;
-  marbles.forEach((m, i) => {
-    m.tFinish = (i === winnerIdx)
-      ? winnerFinishAt
-      : winnerFinishAt + 500 + Math.random() * 2500;
+  const n = players.length;
+  const raceMs = 9000;
+  // Winner reaches end first; others staggered
+  const winnerT = 0.82 + Math.random() * 0.06; // fraction of raceMs
+  const marbles = players.map((p, i) => {
+    const finishT = (i === winnerIdx)
+      ? winnerT
+      : winnerT + 0.04 + Math.random() * 0.14;
+    return {
+      name: p.display_name || ('P'+(i+1)),
+      color: colors[i % colors.length],
+      finishT,
+      dist: 0,
+      wobble: Math.random() * Math.PI * 2,
+      r: Math.max(10, Math.min(18, 14 + (8 - Math.min(n, 20)) * 0.3))
+    };
   });
+
+  function easeInOut(t){
+    t = Math.min(1, Math.max(0, t));
+    return t < 0.5 ? 2*t*t : 1 - Math.pow(-2*t+2, 2)/2;
+  }
 
   const start = performance.now();
   let doneCalled = false;
 
-  function easeOut(t){
-    t = Math.min(1, Math.max(0, t));
-    return 1 - Math.pow(1 - t, 2.4);
+  function drawTrack(){
+    // background
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0d121c');
+    g.addColorStop(1, '#151b2a');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // soft vignette grid
+    ctx.strokeStyle = 'rgba(255,255,255,.03)';
+    ctx.lineWidth = 1;
+    for(let x = 0; x < W; x += 40){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+    for(let y = 0; y < H; y += 40){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+
+    // track ribbon
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255,255,255,.1)';
+    ctx.lineWidth = 36;
+    ctx.beginPath();
+    pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.stroke();
+    ctx.strokeStyle = '#2a3348';
+    ctx.lineWidth = 28;
+    ctx.beginPath();
+    pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.stroke();
+    // center dashed
+    ctx.save();
+    ctx.setLineDash([10, 10]);
+    ctx.strokeStyle = 'rgba(255,255,255,.2)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.stroke();
+    ctx.restore();
+
+    // start / finish markers
+    const s = pts[0], f = pts[pts.length-1];
+    ctx.fillStyle = 'rgba(61,220,151,.9)';
+    ctx.beginPath(); ctx.arc(s.x, s.y, 8, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,92,57,.95)';
+    ctx.beginPath(); ctx.arc(f.x, f.y, 10, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = '700 12px system-ui,sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('START', s.x, s.y - 14);
+    ctx.fillText('FINISH', f.x, f.y - 16);
   }
 
   function frame(now){
+    W = canvas.width; H = canvas.height;
     const elapsed = now - start;
-    ctx.clearRect(0, 0, W, H);
+    const tGlobal = elapsed / raceMs;
 
-    // Track background
-    ctx.fillStyle = '#141a26';
-    ctx.fillRect(0, 0, W, H);
+    drawTrack();
 
-    // Lane stripes
-    for(let i = 0; i < n; i++){
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,.03)' : 'rgba(0,0,0,.12)';
-      ctx.fillRect(0, padY + laneH * i, W, laneH);
+    // update + draw marbles
+    const order = [];
+    marbles.forEach((m, i) => {
+      const localT = Math.min(1, elapsed / (raceMs * m.finishT));
+      const e = easeInOut(localT);
+      m.dist = pathLen * e;
+      // slight lateral wobble along path normal
+      m.wobble += 0.18;
+      const p = posAt(m.dist);
+      const nx = Math.cos(p.ang + Math.PI/2);
+      const ny = Math.sin(p.ang + Math.PI/2);
+      const ox = nx * Math.sin(m.wobble) * 5;
+      const oy = ny * Math.sin(m.wobble) * 5;
+      m._x = p.x + ox;
+      m._y = p.y + oy;
+      order.push({ i, dist: m.dist, name: m.name });
+    });
+    order.sort((a,b) => b.dist - a.dist);
+
+    // standings HUD
+    if(lbBody){
+      lbBody.innerHTML = order.slice(0, 8).map((o, idx) =>
+        `<div class="lb-row${idx===0?' lead':''}"><span class="pos">${idx+1}</span>${escapeHtml(o.name)}</div>`
+      ).join('');
     }
 
-    // Finish line
-    ctx.fillStyle = 'rgba(255,255,255,.15)';
-    for(let y = 0; y < H; y += 16){
-      ctx.fillRect(finishX - 2, y, 4, 10);
-    }
-    ctx.fillStyle = 'rgba(255,92,57,.35)';
-    ctx.fillRect(finishX - 5, 0, 10, H);
-
-    // Start label
-    ctx.fillStyle = 'rgba(255,255,255,.5)';
-    ctx.font = '700 13px system-ui,sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('Marble race', 14, 18);
-
-    let allDone = true;
-    marbles.forEach((m) => {
-      const t = Math.min(1, elapsed / m.tFinish);
-      if(t < 1) allDone = false;
-      const e = easeOut(t);
-      m.x = 50 + (finishX - 50 - m.r) * e;
-      m.wobble += 0.15;
-      const y = m.y + Math.sin(m.wobble) * Math.min(4, laneH * 0.1);
-
-      // Name on left
-      ctx.font = '600 12px system-ui,sans-serif';
-      ctx.fillStyle = 'rgba(255,255,255,.9)';
-      ctx.textAlign = 'left';
-      const label = m.name.length > 18 ? m.name.slice(0, 17) + '…' : m.name;
-      ctx.fillText(label, 10, m.y + 4);
-
-      // Marble body
+    // draw marbles back-to-front by y
+    const drawOrder = marbles.map((m,i)=>({m,i})).sort((a,b)=>a.m._y-b.m._y);
+    drawOrder.forEach(({m}) => {
+      // shadow
       ctx.beginPath();
-      ctx.arc(m.x, y, m.r, 0, Math.PI * 2);
-      const grd = ctx.createRadialGradient(m.x - m.r * 0.35, y - m.r * 0.35, 1, m.x, y, m.r);
-      grd.addColorStop(0, '#ffffff');
-      grd.addColorStop(0.4, m.color);
-      grd.addColorStop(1, '#111');
+      ctx.ellipse(m._x, m._y + m.r * 0.55, m.r * 0.7, m.r * 0.28, 0, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(0,0,0,.35)';
+      ctx.fill();
+      // ball
+      ctx.beginPath();
+      ctx.arc(m._x, m._y, m.r, 0, Math.PI*2);
+      const grd = ctx.createRadialGradient(m._x - m.r*0.35, m._y - m.r*0.35, 1, m._x, m._y, m.r);
+      grd.addColorStop(0, '#fff');
+      grd.addColorStop(0.35, m.color);
+      grd.addColorStop(1, '#0a0a0a');
       ctx.fillStyle = grd;
       ctx.fill();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(0,0,0,.4)';
+      ctx.strokeStyle = 'rgba(0,0,0,.45)';
       ctx.stroke();
+      // nameplate
+      ctx.font = '700 12px system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,.75)';
+      ctx.strokeText(m.name, m._x, m._y - m.r - 6);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(m.name, m._x, m._y - m.r - 6);
     });
 
+    // progress bar
+    ctx.fillStyle = 'rgba(255,255,255,.1)';
+    ctx.fillRect(W*0.2, H - 22, W*0.6, 6);
+    ctx.fillStyle = '#FF5C39';
+    ctx.fillRect(W*0.2, H - 22, W*0.6 * Math.min(1, tGlobal / winnerT), 6);
+
+    const allDone = marbles.every(m => (elapsed / (raceMs * m.finishT)) >= 1);
     if(!allDone){
       requestAnimationFrame(frame);
     } else if(!doneCalled){
       doneCalled = true;
-      setTimeout(onDone, 600);
+      setTimeout(onDone, 700);
     }
   }
   requestAnimationFrame(frame);

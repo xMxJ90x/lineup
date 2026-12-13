@@ -443,12 +443,15 @@ async function addEntry(userId, displayName, tags){
 
   // Persist (ignore duplicate errors from unique constraint)
   try{
-    await sb.from('game_entries').insert({
+    const { error } = await sb.from('game_entries').insert({
       session_id: session.id,
       platform: 'twitch',
-      user_id: userId,
+      user_id: String(userId),
       display_name: displayName
     });
+    if(error && !String(error.message||'').toLowerCase().includes('duplicate')){
+      toast('Entry save: ' + error.message, true);
+    }
   }catch(e){ /* unique violation is fine */ }
 }
 
@@ -481,14 +484,24 @@ async function loadActiveSession(){
 }
 
 async function loadEntries(sessionId){
-  const { data } = await sb
-    .from('game_entries')
-    .select('user_id, display_name')
-    .eq('session_id', sessionId)
-    .order('entered_at', { ascending: true });
-  entries = data || [];
-  entryMap = new Map(entries.map(e => [e.user_id, e.display_name]));
+  // Keep any local entries; merge with DB (DB inserts can lag or fail under RLS)
+  const local = new Map(entryMap);
+  try{
+    const { data, error } = await sb
+      .from('game_entries')
+      .select('user_id, display_name')
+      .eq('session_id', sessionId)
+      .order('entered_at', { ascending: true });
+    if(!error && data){
+      data.forEach(e => {
+        if(e && e.user_id) local.set(String(e.user_id), e.display_name || 'viewer');
+      });
+    }
+  }catch(e){}
+  entryMap = local;
+  entries = Array.from(entryMap.entries()).map(([user_id, display_name]) => ({ user_id, display_name }));
   renderEntries();
+  toast('Players loaded: ' + entries.length, true);
 }
 
 async function loadAllowlist(sessionId){
@@ -502,6 +515,8 @@ async function loadAllowlist(sessionId){
 
 function applySession(s){
   if(!s){
+    // Don't tear down mid-animation
+    if(spinning) return;
     session = null;
     panel.classList.add('hidden');
     panel.classList.remove('show');
@@ -602,9 +617,10 @@ async function lockSession(){
     if(data) session = { ...data, status: 'locked' };
   }catch(e){}
   await loadEntries(sid);
-  if(entries.length) await runGame();
-  else {
-    toast('No one entered');
+  if(entries.length){
+    await runGame();
+  } else {
+    toast('No players to race — entries empty', true);
     try{ await sb.rpc('finish_game_session', { p_id: sid, p_winner_name: null, p_winner_user_id: null }); }catch(e){}
     try{ await sb.from('game_sessions').update({ status: 'done' }).eq('id', sid); }catch(e){}
     applySession(null);
@@ -723,10 +739,14 @@ function runMarbleRace(){
 
   // Fit canvas to viewport (OBS browser source size)
   const fit = () => {
-    const w = Math.max(640, window.innerWidth || 1280);
-    const h = Math.max(360, window.innerHeight || 720);
+    let w = window.innerWidth || document.documentElement.clientWidth || 0;
+    let h = window.innerHeight || document.documentElement.clientHeight || 0;
+    if(w < 100) w = 1280;
+    if(h < 100) h = 720;
     canvas.width = w;
     canvas.height = h;
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
   };
   fit();
 

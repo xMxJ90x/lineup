@@ -99,13 +99,31 @@
   #idle.show{opacity:1}
 
   /* ---- Wheel stage ---- */
-  #wheelStage{
+  #wheelStage, #marbleStage{
     position:fixed; inset:0;
     display:none; align-items:center; justify-content:center;
     background:rgba(8,9,14,.55);
     pointer-events:auto;
   }
-  #wheelStage.show{display:flex}
+  #wheelStage.show, #marbleStage.show{display:flex}
+  .marble-wrap{
+    position:relative;
+    width:min(900px, 96vw); height:min(420px, 50vw);
+    background:linear-gradient(180deg, #1a2030 0%, #12161f 100%);
+    border:1px solid rgba(255,255,255,.12);
+    border-radius:18px; overflow:hidden;
+    box-shadow:0 20px 60px rgba(0,0,0,.5);
+  }
+  #marbleCanvas{width:100%; height:100%; display:block}
+  .finish-line{
+    position:absolute; right:12%; top:0; bottom:0; width:3px;
+    background:repeating-linear-gradient(180deg,#fff 0 8px, #111 8px 16px);
+    opacity:.85; z-index:2;
+  }
+  .marble-label{
+    position:absolute; left:16px; top:12px; font-size:13px; font-weight:700;
+    color:rgba(255,255,255,.7); z-index:3;
+  }
 
   .wheel-wrap{
     position:relative;
@@ -195,6 +213,14 @@
     </div>
   </div>
 
+  <div id="marbleStage">
+    <div class="marble-wrap">
+      <div class="marble-label">Marble race</div>
+      <div class="finish-line"></div>
+      <canvas id="marbleCanvas" width="900" height="420"></canvas>
+    </div>
+  </div>
+
   <div id="winnerBanner">
     <div class="wb-label">Winner</div>
     <div class="wb-name" id="winnerName">—</div>
@@ -224,7 +250,9 @@ const $ = id => document.getElementById(id);
 const panel = $('panel');
 const idle = $('idle');
 const wheelStage = $('wheelStage');
+const marbleStage = $('marbleStage');
 const winnerBanner = $('winnerBanner');
+let allowSet = null; // Set of user_ids when followers filter
 
 let session = null;          // current game_sessions row
 let entries = [];            // {user_id, display_name}
@@ -352,7 +380,21 @@ function handleIrcLine(line){
   const matched = tokens.includes(kwLower) || lower === kwLower;
   if(!matched) return;
 
-  addEntry(userId, displayName);
+  // Entry filters
+  const filter = (session.entry_filter || 'anyone').toLowerCase();
+  const badges = tags['badges'] || '';
+  const isSub = badges.includes('subscriber/') || badges.includes('founder/') || tags['subscriber'] === '1';
+  const isBroadcaster = badges.includes('broadcaster/');
+  const isMod = badges.includes('moderator/');
+  if(filter === 'subs'){
+    if(!(isSub || isBroadcaster || isMod)) return;
+  } else if(filter === 'followers'){
+    // Allowlist loaded from Supabase (built on the site at start)
+    if(!allowSet) return; // still loading
+    if(!allowSet.has(userId) && !isBroadcaster && !isMod) return;
+  }
+
+  addEntry(userId, displayName, tags);
 }
 
 function handleChatCommand(text, tags){
@@ -377,7 +419,7 @@ function handleChatCommand(text, tags){
 
 /* ---------- Entry management ---------- */
 
-async function addEntry(userId, displayName){
+async function addEntry(userId, displayName, tags){
   if(!session || session.status !== 'open') return;
   if(entryMap.has(userId)) return;
   if(entryMap.size >= (session.max_players || 50)) return;
@@ -436,6 +478,15 @@ async function loadEntries(sessionId){
   renderEntries();
 }
 
+async function loadAllowlist(sessionId){
+  allowSet = null;
+  try{
+    const { data } = await sb.from('game_allowlist').select('user_id').eq('session_id', sessionId);
+    allowSet = new Set((data || []).map(r => String(r.user_id)));
+    toast('Allowlist ' + allowSet.size);
+  }catch(e){ allowSet = new Set(); }
+}
+
 function applySession(s){
   if(!s){
     session = null;
@@ -443,6 +494,7 @@ function applySession(s){
     panel.classList.remove('show');
     idle.classList.add('show');
     wheelStage.classList.remove('show');
+    if(marbleStage) marbleStage.classList.remove('show');
     winnerBanner.classList.remove('show');
     clearInterval(timerIv);
     return;
@@ -456,15 +508,16 @@ function applySession(s){
 
   if(s.status === 'open'){
     showEntryPanel();
+    if((s.entry_filter || '') === 'followers') loadAllowlist(s.id);
+    else allowSet = null;
     startTimerLoop();
   } else if(s.status === 'locked' || s.status === 'playing'){
-    // Load entries then spin
     loadEntries(s.id).then(() => {
       if(entries.length === 0){
         toast('No entries');
         return;
       }
-      if(!spinning) runWheel();
+      if(!spinning) runGame();
     });
   } else if(s.status === 'done'){
     lastHandledSessionId = s.id;
@@ -479,7 +532,9 @@ function showEntryPanel(){
   panel.classList.remove('hidden');
   requestAnimationFrame(() => panel.classList.add('show'));
   $('kwValue').textContent = session.keyword || '!join';
-  $('panelSub').textContent = 'Type the keyword in chat to enter';
+  const f = (session.entry_filter || 'anyone');
+  const fLabel = f === 'subs' ? 'Subs only' : f === 'followers' ? 'Followers only' : 'Open to all';
+  $('panelSub').textContent = 'Type keyword to enter · ' + fLabel;
   renderEntries();
 }
 
@@ -524,7 +579,7 @@ async function lockSession(){
     try{ await sb.from('game_sessions').update({ status: 'locked' }).eq('id', session.id); }catch(e2){}
   }
   await loadEntries(session.id);
-  if(entries.length) runWheel();
+  if(entries.length) runGame();
   else {
     toast('No one entered');
     try{ await sb.rpc('finish_game_session', { p_id: session.id, p_winner_name: null, p_winner_user_id: null }); }catch(e){}
@@ -555,11 +610,44 @@ function pickWinnerIndex(n){
   return buf[0] % n;
 }
 
+function runGame(){
+  const mode = (session && session.game_mode) || 'wheel';
+  if(mode === 'marble') runMarbleRace();
+  else runWheel();
+}
+
+async function persistWinner(winner){
+  lastHandledSessionId = session.id;
+  try{
+    const { error } = await sb.rpc('finish_game_session', {
+      p_id: session.id,
+      p_winner_name: winner.display_name,
+      p_winner_user_id: winner.user_id
+    });
+    if(error){
+      await sb.from('game_sessions').update({
+        status: 'done',
+        winner_name: winner.display_name,
+        winner_user_id: winner.user_id
+      }).eq('id', session.id);
+    }
+  }catch(e){
+    try{
+      await sb.from('game_sessions').update({
+        status: 'done',
+        winner_name: winner.display_name,
+        winner_user_id: winner.user_id
+      }).eq('id', session.id);
+    }catch(e2){}
+  }
+}
+
 function runWheel(){
   if(spinning || !entries.length) return;
   spinning = true;
   panel.classList.remove('show');
   setTimeout(() => panel.classList.add('hidden'), 400);
+  if(marbleStage) marbleStage.classList.remove('show');
   wheelStage.classList.add('show');
   winnerBanner.classList.remove('show');
 
@@ -569,32 +657,127 @@ function runWheel(){
 
   drawAndSpin(players, winnerIdx, async () => {
     showWinner(winner.display_name);
-    lastHandledSessionId = session.id;
-    // Persist result via RPC so anon overlay can write under RLS
-    try{
-      const { error } = await sb.rpc('finish_game_session', {
-        p_id: session.id,
-        p_winner_name: winner.display_name,
-        p_winner_user_id: winner.user_id
-      });
-      if(error){
-        await sb.from('game_sessions').update({
-          status: 'done',
-          winner_name: winner.display_name,
-          winner_user_id: winner.user_id
-        }).eq('id', session.id);
-      }
-    }catch(e){
-      try{
-        await sb.from('game_sessions').update({
-          status: 'done',
-          winner_name: winner.display_name,
-          winner_user_id: winner.user_id
-        }).eq('id', session.id);
-      }catch(e2){}
-    }
+    await persistWinner(winner);
     spinning = false;
   });
+}
+
+function runMarbleRace(){
+  if(spinning || !entries.length) return;
+  spinning = true;
+  panel.classList.remove('show');
+  setTimeout(() => panel.classList.add('hidden'), 400);
+  wheelStage.classList.remove('show');
+  marbleStage.classList.add('show');
+  winnerBanner.classList.remove('show');
+
+  const players = entries.slice(0, Math.min(session.max_players || 40, 40));
+  const winnerIdx = pickWinnerIndex(players.length);
+  const winner = players[winnerIdx];
+
+  animateMarbles(players, winnerIdx, async () => {
+    showWinner(winner.display_name);
+    await persistWinner(winner);
+    spinning = false;
+  });
+}
+
+function animateMarbles(players, winnerIdx, onDone){
+  const canvas = $('marbleCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const finishX = W * 0.88;
+  const n = players.length;
+  const colors = WHEEL_COLORS;
+
+  // Lane layout
+  const padY = 36;
+  const laneH = (H - padY * 2) / Math.max(n, 1);
+  const marbles = players.map((p, i) => {
+    const speed = 0.55 + Math.random() * 0.55; // base
+    return {
+      name: p.display_name,
+      color: colors[i % colors.length],
+      x: 40 + Math.random() * 30,
+      y: padY + laneH * i + laneH / 2,
+      r: Math.max(7, Math.min(14, laneH * 0.28)),
+      speed,
+      wobble: Math.random() * Math.PI * 2,
+      finished: false,
+      tFinish: 0
+    };
+  });
+
+  // Pre-determine durations so winner finishes first
+  const raceMs = 7000 + Math.random() * 1500;
+  const winnerFinishAt = raceMs * (0.78 + Math.random() * 0.08);
+  marbles.forEach((m, i) => {
+    if(i === winnerIdx) m.tFinish = winnerFinishAt;
+    else m.tFinish = winnerFinishAt + 400 + Math.random() * 2200;
+  });
+
+  const start = performance.now();
+  let doneCalled = false;
+
+  function easeOut(t){ return 1 - Math.pow(1 - Math.min(1, t), 2.2); }
+
+  function frame(now){
+    const elapsed = now - start;
+    ctx.clearRect(0, 0, W, H);
+
+    // track bg lines
+    ctx.strokeStyle = 'rgba(255,255,255,.06)';
+    ctx.lineWidth = 1;
+    for(let i = 0; i <= n; i++){
+      const y = padY + laneH * i;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+
+    // finish line drawn in CSS; soft glow here
+    ctx.fillStyle = 'rgba(255,255,255,.04)';
+    ctx.fillRect(finishX - 6, 0, 12, H);
+
+    let allDone = true;
+    marbles.forEach((m, i) => {
+      const t = Math.min(1, elapsed / m.tFinish);
+      const e = easeOut(t);
+      // progress 0→1 maps to x from start to finishX
+      m.x = 40 + (finishX - 40 - m.r) * e;
+      m.wobble += 0.12;
+      const y = m.y + Math.sin(m.wobble) * Math.min(3, laneH * 0.08);
+
+      // marble
+      ctx.beginPath();
+      ctx.arc(m.x, y, m.r, 0, Math.PI * 2);
+      const grd = ctx.createRadialGradient(m.x - m.r * 0.3, y - m.r * 0.3, 1, m.x, y, m.r);
+      grd.addColorStop(0, '#fff');
+      grd.addColorStop(0.35, m.color);
+      grd.addColorStop(1, '#000');
+      ctx.fillStyle = grd;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.35)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // name
+      ctx.font = '600 11px system-ui,sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,.85)';
+      ctx.textAlign = 'left';
+      ctx.fillText(m.name.length > 16 ? m.name.slice(0, 15) + '…' : m.name, 8, m.y + 4);
+
+      if(t < 1) allDone = false;
+      else m.finished = true;
+    });
+
+    if(!allDone){
+      requestAnimationFrame(frame);
+    } else if(!doneCalled){
+      doneCalled = true;
+      // hold a beat then finish
+      setTimeout(onDone, 500);
+    }
+  }
+  requestAnimationFrame(frame);
 }
 
 function drawAndSpin(players, winnerIdx, onDone){
@@ -685,7 +868,7 @@ function showWinner(name){
   setTimeout(() => {
     winnerBanner.classList.remove('show');
     wheelStage.classList.remove('show');
-    // return to idle until next session
+    if(marbleStage) marbleStage.classList.remove('show');
     applySession(null);
   }, 10000);
 }

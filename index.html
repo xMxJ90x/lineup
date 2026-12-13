@@ -1046,7 +1046,7 @@
 
       <div class="panel" id="gameControlCard" style="display:none">
         <h3>Chat game 🎮</h3>
-        <p class="rail-note" style="margin:0 0 12px">Viewers type a keyword in chat to enter. When time is up (or you lock), the spin wheel runs on the game overlay.</p>
+        <p class="rail-note" style="margin:0 0 12px">Viewers type a keyword in chat to enter. When time is up (or you lock), the game runs on the overlay.</p>
         <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px">
           <label style="flex:1; min-width:110px">
             <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Keyword</div>
@@ -1059,6 +1059,23 @@
           <label style="width:90px">
             <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Max players</div>
             <input id="gameMax" type="number" min="2" max="100" value="40" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+          </label>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px">
+          <label style="flex:1; min-width:140px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Game mode</div>
+            <select id="gameMode" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+              <option value="wheel">Spin wheel</option>
+              <option value="marble">Marble race</option>
+            </select>
+          </label>
+          <label style="flex:1; min-width:140px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Who can enter</div>
+            <select id="gameFilter" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+              <option value="anyone">Anyone</option>
+              <option value="subs">Subscribers only</option>
+              <option value="followers">Followers only</option>
+            </select>
           </label>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px">
@@ -1427,7 +1444,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
 
 // ===== Twitch (Client ID of the confidential app Supabase logs in through) =====
 const TWITCH_CLIENT_ID = 'ir2n9jv3k56m4dhu6y8x2cnzcdfau8';
-const TWITCH_SCOPES = 'user:read:follows';
+const TWITCH_SCOPES = 'user:read:follows moderator:read:followers';
 const REDIRECT_URI = window.location.origin + window.location.pathname;
 const HELIX = 'https://api.twitch.tv/helix';
 
@@ -4514,14 +4531,28 @@ async function startGameSession(){
   const keyword = (document.getElementById('gameKeyword').value || '!join').trim();
   const seconds = Math.max(10, Math.min(300, parseInt(document.getElementById('gameSeconds').value, 10) || 60));
   const maxPlayers = Math.max(2, Math.min(100, parseInt(document.getElementById('gameMax').value, 10) || 40));
+  const gameMode = (document.getElementById('gameMode') || {}).value || 'wheel';
+  const entryFilter = (document.getElementById('gameFilter') || {}).value || 'anyone';
   const now = new Date();
   const ends = new Date(now.getTime() + seconds * 1000);
+
+  // Followers mode: build allowlist using streamer's token (needs moderator:read:followers)
+  let followerIds = [];
+  if(entryFilter === 'followers'){
+    toast('Loading followers list…', 'ℹ');
+    followerIds = await fetchFollowerIdsForGame();
+    if(!followerIds){
+      toast('Could not load followers. Reconnect Twitch with follower permission, or use Anyone/Subs.', '✕');
+      return;
+    }
+  }
 
   const { data, error } = await sb.from('game_sessions').insert({
     streamer_id: authUid,
     twitch_login: login,
     keyword,
-    game_mode: 'wheel',
+    game_mode: gameMode,
+    entry_filter: entryFilter,
     status: 'open',
     entry_seconds: seconds,
     max_players: maxPlayers,
@@ -4530,10 +4561,52 @@ async function startGameSession(){
   }).select().single();
 
   if(error){ toast('Could not start: ' + error.message, '✕'); return; }
+
+  if(entryFilter === 'followers' && followerIds.length){
+    // Insert in chunks
+    const rows = followerIds.map(uid => ({ session_id: data.id, user_id: String(uid) }));
+    for(let i = 0; i < rows.length; i += 500){
+      const chunk = rows.slice(i, i + 500);
+      const { error: aerr } = await sb.from('game_allowlist').insert(chunk);
+      if(aerr){ console.warn('allowlist chunk', aerr); }
+    }
+  }
+
   activeGameSession = data;
-  toast('Entry open — viewers type ' + keyword + ' in chat', '✓');
+  const modeLabel = gameMode === 'marble' ? 'marble race' : 'spin wheel';
+  const who = entryFilter === 'subs' ? 'subs' : entryFilter === 'followers' ? 'followers' : 'anyone';
+  toast('Entry open (' + who + ') → ' + modeLabel + ' — type ' + keyword, '✓');
   ensureGameRealtime(login);
   refreshGameStatus();
+}
+
+/** Fetch follower user_ids for the broadcaster. Returns [] if none, null on hard fail. */
+async function fetchFollowerIdsForGame(){
+  if(!token || !me || !me.id) return null;
+  const ids = [];
+  let cursor = null;
+  try{
+    for(let page = 0; page < 10; page++){ // up to ~1000 followers
+      let url = HELIX + '/channels/followers?broadcaster_id=' + encodeURIComponent(me.id) + '&first=100';
+      if(cursor) url += '&after=' + encodeURIComponent(cursor);
+      const res = await fetch(url, {
+        headers: {
+          'Client-ID': TWITCH_CLIENT_ID,
+          'Authorization': 'Bearer ' + token
+        }
+      });
+      if(res.status === 401 || res.status === 403){
+        // Missing moderator:read:followers scope
+        return null;
+      }
+      if(!res.ok) return null;
+      const j = await res.json();
+      (j.data || []).forEach(f => { if(f.user_id) ids.push(f.user_id); });
+      cursor = j.pagination && j.pagination.cursor;
+      if(!cursor) break;
+    }
+    return ids;
+  }catch(e){ return null; }
 }
 
 async function lockGameSession(){

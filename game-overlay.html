@@ -551,7 +551,9 @@ function showEntryPanel(){
   $('kwValue').textContent = session.keyword || '!join';
   const f = (session.entry_filter || 'anyone');
   const fLabel = f === 'subs' ? 'Subs only' : f === 'followers' ? 'Followers only' : 'Open to all';
-  $('panelSub').textContent = 'Type keyword to enter · ' + fLabel;
+  const mode = String(session.game_mode || 'wheel').toLowerCase();
+  const modeLabel = mode === 'marble' ? 'Marble race' : 'Spin wheel';
+  $('panelSub').textContent = modeLabel + ' · ' + fLabel + ' · type keyword';
   renderEntries();
 }
 
@@ -600,7 +602,7 @@ async function lockSession(){
     if(data) session = { ...data, status: 'locked' };
   }catch(e){}
   await loadEntries(sid);
-  if(entries.length) runGame();
+  if(entries.length) await runGame();
   else {
     toast('No one entered');
     try{ await sb.rpc('finish_game_session', { p_id: sid, p_winner_name: null, p_winner_user_id: null }); }catch(e){}
@@ -631,11 +633,25 @@ function pickWinnerIndex(n){
   return buf[0] % n;
 }
 
-function runGame(){
+async function runGame(){
   if(spinning || !entries.length) return;
-  const mode = String((session && session.game_mode) || 'wheel').toLowerCase().trim();
+  // Always re-read mode from DB (Realtime/local copies can be stale or incomplete)
+  if(session && session.id){
+    try{
+      const { data, error } = await sb.from('game_sessions')
+        .select('game_mode, max_players, entry_filter, keyword, status')
+        .eq('id', session.id)
+        .single();
+      if(!error && data){
+        session = { ...session, ...data };
+      }
+    }catch(e){}
+  }
+  let mode = String((session && session.game_mode) || 'wheel').toLowerCase().trim();
+  // Accept common variants
+  if(mode === 'marbles' || mode === 'race' || mode === 'marble_race' || mode === 'marble-race') mode = 'marble';
   toast('Starting ' + mode + ' · ' + entries.length + ' players', true);
-  if(mode === 'marble' || mode === 'marbles' || mode === 'race') runMarbleRace();
+  if(mode === 'marble') runMarbleRace();
   else runWheel();
 }
 

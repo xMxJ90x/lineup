@@ -4493,13 +4493,15 @@ async function refreshGameStatus(){
 
   if(activeGameSession){
     const status = activeGameSession.status;
-    let label = 'Active: "' + activeGameSession.keyword + '" · ' + status;
+    const mode = String(activeGameSession.game_mode || 'wheel').toLowerCase();
+    const modeLabel = mode === 'marble' ? 'marble' : 'wheel';
+    let label = 'Active: "' + activeGameSession.keyword + '" · ' + modeLabel + ' · ' + status;
     if(status === 'open' && activeGameSession.ends_at){
       const left = Math.max(0, Math.ceil((new Date(activeGameSession.ends_at).getTime() - Date.now()) / 1000));
       label += ' · ' + left + 's left';
     }
     if(status === 'locked' || status === 'playing'){
-      label = 'Spinning on overlay…';
+      label = (mode === 'marble' ? 'Marble race' : 'Wheel') + ' running on overlay…';
     }
     st.textContent = label;
     if(lockBtn) lockBtn.style.display = status === 'open' ? 'inline-block' : 'none';
@@ -4547,7 +4549,7 @@ async function startGameSession(){
     }
   }
 
-  const { data, error } = await sb.from('game_sessions').insert({
+  const payload = {
     streamer_id: authUid,
     twitch_login: login,
     keyword,
@@ -4558,9 +4560,22 @@ async function startGameSession(){
     max_players: maxPlayers,
     started_at: now.toISOString(),
     ends_at: ends.toISOString()
-  }).select().single();
+  };
+  let { data, error } = await sb.from('game_sessions').insert(payload).select().single();
 
   if(error){ toast('Could not start: ' + error.message, '✕'); return; }
+
+  // Force mode write (covers schema cache / partial defaults)
+  if(data && data.id){
+    const { data: updated, error: uerr } = await sb.from('game_sessions')
+      .update({ game_mode: gameMode, entry_filter: entryFilter })
+      .eq('id', data.id)
+      .select()
+      .single();
+    if(!uerr && updated) data = updated;
+    if(uerr) console.warn('game_mode update', uerr);
+  }
+  console.log('game session started', data && data.game_mode, data);
 
   if(entryFilter === 'followers' && followerIds.length){
     // Insert in chunks

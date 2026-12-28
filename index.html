@@ -3446,10 +3446,10 @@ async function loadLineup(){
     return c;
   });
 
-  // --- Kick live (members with a Kick channel who aren't already live on Twitch) ---
+  // --- Kick live (all members with a Kick channel; dual-live gets both Twitch + Kick cards) ---
   const liveKick = {};
   let kickCards = [];
-  const kickMembers = members.filter(m => m.kick_slug && !(m.twitch_login && liveByLogin[m.twitch_login.toLowerCase()]));
+  const kickMembers = members.filter(m => m.kick_slug);
   if(kickMembers.length){
     try{
       const slugs = kickMembers.map(m => m.kick_slug.toLowerCase());

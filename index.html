@@ -5005,7 +5005,7 @@ async function updateProfileLive(p){
       const { data, error } = await sb.functions.invoke('kick-live', { body: { slugs: [p.kick_slug] } });
       if(!error && data && Array.isArray(data.live)){
         const h = data.live.find(x => x.slug === p.kick_slug.toLowerCase());
-        if(h && h.is_live) markLinkLive('pfLink-kick', h.viewers);
+        if(h && h.is_live) markLinkLive('pfLinkKick', h.viewers);
       }
     }catch(e){}
   }

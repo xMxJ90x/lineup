@@ -116,7 +116,7 @@
 
 <div id="panel">
   <div class="ptitle">Line<span>up</span> entry</div>
-  <div class="psub" id="panelSub">Type keyword in chat</div>
+  <div class="psub" id="panelSub">Type keyword in Twitch or Kick chat</div>
   <div class="kw"><span>Keyword</span><b id="kwVal">—</b></div>
   <div class="stats">
     <div class="stat"><b id="timerVal">0:00</b><span>time left</span></div>
@@ -157,13 +157,19 @@ const marbleBox = $('marbleBox');
 const winnerEl = $('winner');
 
 let session = null;
-let entries = [];          // {user_id, display_name}
-let entryMap = new Map();
+let entries = [];          // {user_id, display_name, platform}
+let entryMap = new Map();  // key: platform:userId  (also de-duped by display name)
+let nameSeen = new Set();   // lowercased display names — one entry per person across platforms
 let allowSet = null;
 let timerIv = null;
 let chatWs = null;
+let kickWs = null;
+let kickSlug = (params.get('kick') || '').trim().toLowerCase();
+let kickChatroomId = null;
 let spinning = false;
 let lastDoneId = null;
+let twitchChatOk = false;
+let kickChatOk = false;
 
 const COLORS = [
   '#FF5C39','#3DDC97','#A56BFF','#FFB23D','#5B8CFF',
@@ -189,11 +195,19 @@ function pickWinnerIndex(n){
   return n > 0 ? (buf[0] % n) : 0;
 }
 
+function chatStatusLine(extra){
+  const parts = [];
+  if(twitchChatOk) parts.push('Twitch');
+  if(kickChatOk) parts.push('Kick' + (kickSlug ? ' @' + kickSlug : ''));
+  const base = parts.length ? ('Chat: ' + parts.join(' + ')) : 'Chat connecting…';
+  setStatus(extra ? (base + ' · ' + extra) : base);
+}
+
 /* ---------- Twitch chat ---------- */
 function connectChat(){
   if(!channel) return;
   try{ chatWs = new WebSocket('wss://irc-ws.chat.twitch.tv:443'); }
-  catch(e){ setStatus('Chat WS failed'); return; }
+  catch(e){ setStatus('Twitch chat WS failed'); return; }
 
   chatWs.onopen = () => {
     const nick = 'justinfan' + Math.floor(10000 + Math.random()*80000);
@@ -201,7 +215,8 @@ function connectChat(){
     chatWs.send('PASS SCHMOOPIIE');
     chatWs.send('NICK ' + nick);
     chatWs.send('JOIN #' + channel);
-    setStatus('Chat connected · #' + channel);
+    twitchChatOk = true;
+    chatStatusLine('#' + channel);
   };
   chatWs.onmessage = (ev) => {
     String(ev.data).split('\r\n').forEach(line => {
@@ -211,7 +226,8 @@ function connectChat(){
     });
   };
   chatWs.onclose = () => {
-    setStatus('Chat disconnected — retrying…');
+    twitchChatOk = false;
+    chatStatusLine('Twitch reconnecting…');
     setTimeout(connectChat, 2500);
   };
 }
@@ -245,39 +261,159 @@ function handleIrc(line){
     return;
   }
 
+  considerChatEntry(text, userId, displayName, 'twitch', {
+    badges: tags.badges || '',
+    isSub: (tags.badges||'').includes('subscriber/') || (tags.badges||'').includes('founder/') || tags.subscriber === '1',
+    isStaff: (tags.badges||'').includes('broadcaster/') || (tags.badges||'').includes('moderator/')
+  });
+}
+
+/* ---------- Kick chat (Pusher public feed) ---------- */
+// Kick app key as of late 2026 (old keys return 4001)
+const KICK_PUSHER_KEY = '34bf7a0ff419a2a775b9';
+const KICK_PUSHER_CLUSTER = 'us2';
+
+async function resolveKickSlug(){
+  if(kickSlug) return kickSlug;
+  if(!channel) return '';
+  try{
+    const { data } = await sb.from('profiles')
+      .select('kick_slug')
+      .eq('twitch_login', channel)
+      .maybeSingle();
+    if(data && data.kick_slug) kickSlug = String(data.kick_slug).toLowerCase();
+  }catch(e){}
+  return kickSlug;
+}
+
+async function resolveKickChatroomId(slug){
+  if(!slug) return null;
+  try{
+    const res = await fetch('https://kick.com/api/v2/channels/' + encodeURIComponent(slug));
+    if(!res.ok) return null;
+    const data = await res.json();
+    const id = data && data.chatroom && data.chatroom.id;
+    return id ? Number(id) : null;
+  }catch(e){ return null; }
+}
+
+async function connectKickChat(){
+  const slug = await resolveKickSlug();
+  if(!slug){
+    chatStatusLine('no Kick channel linked');
+    return;
+  }
+  kickChatroomId = await resolveKickChatroomId(slug);
+  if(!kickChatroomId){
+    chatStatusLine('Kick chatroom lookup failed');
+    return;
+  }
+  openKickWs();
+}
+
+function openKickWs(){
+  if(!kickChatroomId) return;
+  try{
+    const url = 'wss://ws-' + KICK_PUSHER_CLUSTER + '.pusher.com/app/' + KICK_PUSHER_KEY
+      + '?protocol=7&client=js&version=8.4.0&flash=false';
+    kickWs = new WebSocket(url);
+  }catch(e){
+    chatStatusLine('Kick WS failed');
+    return;
+  }
+
+  kickWs.onopen = () => {
+    kickWs.send(JSON.stringify({
+      event: 'pusher:subscribe',
+      data: { auth: '', channel: 'chatrooms.' + kickChatroomId + '.v2' }
+    }));
+  };
+  kickWs.onmessage = (ev) => {
+    let msg;
+    try{ msg = JSON.parse(ev.data); }catch(e){ return; }
+    if(!msg || !msg.event) return;
+    if(msg.event === 'pusher:connection_established') return;
+    if(msg.event === 'pusher:ping'){
+      try{ kickWs.send(JSON.stringify({ event: 'pusher:pong', data: {} })); }catch(e){}
+      return;
+    }
+    if(msg.event === 'pusher_internal:subscription_succeeded'){
+      kickChatOk = true;
+      chatStatusLine('chatroom ' + kickChatroomId);
+      return;
+    }
+    // ChatMessageEvent (and older ChatMessageSentEvent)
+    if(msg.event === 'App\\Events\\ChatMessageEvent' || msg.event === 'App\\Events\\ChatMessageSentEvent'){
+      let payload = msg.data;
+      if(typeof payload === 'string'){
+        try{ payload = JSON.parse(payload); }catch(e){ return; }
+      }
+      if(!payload) return;
+      const text = (payload.content || payload.message || '').trim();
+      const sender = payload.sender || {};
+      const userId = String(sender.id || sender.user_id || '');
+      const displayName = sender.username || sender.slug || 'viewer';
+      if(!userId || !text) return;
+      const identity = sender.identity || {};
+      const badges = identity.badges || [];
+      const badgeTypes = Array.isArray(badges) ? badges.map(b => (b.type || b).toString().toLowerCase()) : [];
+      const isSub = badgeTypes.some(t => t.includes('subscriber') || t.includes('founder'));
+      const isStaff = badgeTypes.some(t => t.includes('broadcaster') || t.includes('moderator') || t === 'mod');
+      considerChatEntry(text, userId, displayName, 'kick', { isSub, isStaff, badges: badgeTypes.join(',') });
+    }
+  };
+  kickWs.onclose = () => {
+    kickChatOk = false;
+    chatStatusLine('Kick reconnecting…');
+    setTimeout(openKickWs, 2500);
+  };
+  kickWs.onerror = () => { /* onclose will retry */ };
+}
+
+function considerChatEntry(text, userId, displayName, platform, meta){
   if(!session || session.status !== 'open') return;
   const kw = (session.keyword || '').trim().toLowerCase();
   if(!kw) return;
-  const tokens = text.toLowerCase().split(/\s+/);
-  if(!(tokens.includes(kw) || text.toLowerCase() === kw)) return;
+  const lower = text.toLowerCase();
+  const tokens = lower.split(/\s+/);
+  if(!(tokens.includes(kw) || lower === kw)) return;
 
   const filter = (session.entry_filter || 'anyone').toLowerCase();
-  const badges = tags.badges || '';
-  const isSub = badges.includes('subscriber/') || badges.includes('founder/') || tags.subscriber === '1';
-  const isStaff = badges.includes('broadcaster/') || badges.includes('moderator/');
+  const isSub = !!(meta && meta.isSub);
+  const isStaff = !!(meta && meta.isStaff);
   if(filter === 'subs' && !(isSub || isStaff)) return;
+  // followers allowlist is Twitch-only today; Kick skips that filter unless staff
   if(filter === 'followers'){
-    if(!allowSet) return;
-    if(!allowSet.has(userId) && !isStaff) return;
+    if(platform === 'twitch'){
+      if(!allowSet) return;
+      if(!allowSet.has(userId) && !isStaff) return;
+    } else if(!isStaff){
+      // no Kick follower list wired up — allow entry for multi-stream fairness
+    }
   }
 
-  addEntry(userId, displayName);
+  addEntry(userId, displayName, platform);
 }
 
-async function addEntry(userId, displayName){
+async function addEntry(userId, displayName, platform){
   if(!session || session.status !== 'open') return;
-  if(entryMap.has(userId)) return;
+  platform = platform || 'twitch';
+  const key = platform + ':' + String(userId);
+  const nameKey = String(displayName || '').toLowerCase();
+  if(entryMap.has(key)) return;
+  if(nameKey && nameSeen.has(nameKey)) return; // same person already in from the other platform
   if(entryMap.size >= (session.max_players || 50)) return;
 
-  entryMap.set(userId, displayName);
-  entries.push({ user_id: userId, display_name: displayName });
+  entryMap.set(key, displayName);
+  if(nameKey) nameSeen.add(nameKey);
+  entries.push({ user_id: String(userId), display_name: displayName, platform });
   renderEntries();
-  setStatus('Entered: ' + displayName + ' (' + entries.length + ')');
+  chatStatusLine('Entered: ' + displayName + ' (' + platform + ') · ' + entries.length);
 
   try{
     await sb.from('game_entries').insert({
       session_id: session.id,
-      platform: 'twitch',
+      platform: platform,
       user_id: String(userId),
       display_name: displayName
     });
@@ -374,13 +510,18 @@ async function lockAndPlay(){
   // Keep local players; merge DB
   try{
     const { data } = await sb.from('game_entries')
-      .select('user_id, display_name')
+      .select('user_id, display_name, platform')
       .eq('session_id', session.id);
     (data||[]).forEach(e => {
-      if(e.user_id && !entryMap.has(e.user_id)){
-        entryMap.set(String(e.user_id), e.display_name);
-        entries.push({ user_id: String(e.user_id), display_name: e.display_name });
-      }
+      if(!e.user_id) return;
+      const plat = e.platform || 'twitch';
+      const key = plat + ':' + String(e.user_id);
+      if(entryMap.has(key)) return;
+      const nk = String(e.display_name || '').toLowerCase();
+      if(nk && nameSeen.has(nk)) return;
+      entryMap.set(key, e.display_name);
+      if(nk) nameSeen.add(nk);
+      entries.push({ user_id: String(e.user_id), display_name: e.display_name, platform: plat });
     });
   }catch(e){}
 
@@ -465,6 +606,7 @@ function showWinner(name){
     marbleBox.classList.remove('show');
     spinning = false;
     entryMap = new Map();
+    nameSeen = new Set();
     entries = [];
     applySession(null);
   }, 8000);
@@ -852,22 +994,28 @@ async function boot(){
     setStatus('Add ?u=YOUR_TWITCH_LOGIN to the URL');
     return;
   }
-  setStatus('Connecting… #' + channel);
+  setStatus('Connecting chats… #' + channel);
   connectChat();
+  // Kick in parallel (looks up kick_slug from profile if not in ?kick=)
+  connectKickChat().catch(e => console.warn('[lineup-game] Kick connect', e));
 
   const s = await loadActive();
   if(s){
     // restore entries if any
     try{
-      const { data } = await sb.from('game_entries').select('user_id, display_name').eq('session_id', s.id);
+      const { data } = await sb.from('game_entries').select('user_id, display_name, platform').eq('session_id', s.id);
       (data||[]).forEach(e => {
-        entryMap.set(String(e.user_id), e.display_name);
-        entries.push({ user_id: String(e.user_id), display_name: e.display_name });
+        const plat = e.platform || 'twitch';
+        const key = plat + ':' + String(e.user_id);
+        entryMap.set(key, e.display_name);
+        const nk = String(e.display_name || '').toLowerCase();
+        if(nk) nameSeen.add(nk);
+        entries.push({ user_id: String(e.user_id), display_name: e.display_name, platform: plat });
       });
     }catch(e){}
     applySession(s);
   } else {
-    setStatus('Waiting for a game session… #' + channel);
+    chatStatusLine('waiting for session · #' + channel);
   }
 
   sb.channel('gs-' + channel)

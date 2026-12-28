@@ -1046,7 +1046,7 @@
 
       <div class="panel" id="gameControlCard" style="display:none">
         <h3>Chat game 🎮</h3>
-        <p class="rail-note" style="margin:0 0 12px">Viewers type a keyword in chat to enter. When time is up (or you lock), the game runs on the overlay.</p>
+        <p class="rail-note" style="margin:0 0 12px">Viewers type a keyword in Twitch or Kick chat to enter. When time is up (or you lock), the game runs on the overlay.</p>
         <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px">
           <label style="flex:1; min-width:110px">
             <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Keyword</div>
@@ -1352,7 +1352,7 @@
     <details class="tool-acc">
       <summary>🎮 Chat game wheel <span class="acc-hint">keyword entry + spin wheel overlay</span></summary>
       <div class="acc-body">
-        <p class="rail-note" style="margin:0 0 10px">Start a round from the <b>Chat game</b> panel in the sidebar. Viewers type the keyword in Twitch chat to enter. This overlay shows the countdown and runs the spin wheel.</p>
+        <p class="rail-note" style="margin:0 0 10px">Start a round from the <b>Chat game</b> panel in the sidebar. Viewers type the keyword in Twitch or Kick chat to enter. This overlay shows the countdown and runs the spin wheel.</p>
         <div class="overlay-link-row">
           <input id="gameLink" readonly>
           <button onclick="copyOverlayLink('gameLink')">Copy</button>
@@ -4420,11 +4420,11 @@ function showGameControl(){
   const card = document.getElementById('gameControlCard');
   if(!card) return;
   const login = gameChannelLogin();
-  // Need Twitch-linked account to start (chat is Twitch)
+  // Need a channel login (Twitch) for session ownership; Kick chat is optional extra
   if(!(me && me.username && login)){ card.style.display = 'none'; return; }
   card.style.display = 'block';
   const urlEl = document.getElementById('gameOverlayUrl');
-  if(urlEl) urlEl.value = overlayLinkFor(login, 'game-overlay.html');
+  if(urlEl) urlEl.value = gameOverlayUrlFor(login);
   ensureGameRealtime(login);
   refreshGameStatus();
 }
@@ -4656,6 +4656,12 @@ function overlayLinkFor(username, page){
   const base = location.href.split('?')[0].split('#')[0].replace(/[^/]*$/, '');
   return base + (page || 'overlay.html') + '?u=' + encodeURIComponent(username);
 }
+function gameOverlayUrlFor(login){
+  let url = overlayLinkFor(login, 'game-overlay.html');
+  const kick = me && me.kick_slug ? String(me.kick_slug).toLowerCase() : '';
+  if(kick) url += '&kick=' + encodeURIComponent(kick);
+  return url;
+}
 function openOverlayModal(){
   if(!me || !me.username){ showBanner('info', 'Pick a username first to get your overlay.'); return; }
   document.getElementById('overlayLink').value = overlayLinkFor(me.username, 'overlay.html');
@@ -4664,9 +4670,9 @@ function openOverlayModal(){
   document.getElementById('tcgLink').value = location.href.split('?')[0].split('#')[0].replace(/[^/]*$/, '') + 'tcg-tracker.html';
   const gl = document.getElementById('gameLink');
   if(gl){
-    // Prefer Twitch login for chat channel; fall back to Lineup username
+    // Prefer Twitch login for session key; include Kick slug so overlay listens to both chats
     const chan = (me.login || me.twitch_login || me.username || '').toLowerCase();
-    gl.value = overlayLinkFor(chan, 'game-overlay.html');
+    gl.value = gameOverlayUrlFor(chan);
   }
   document.getElementById('overlayModal').style.display = 'flex';
   lockScroll(true);

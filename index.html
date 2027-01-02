@@ -4600,15 +4600,13 @@ async function refreshGameStatus(){
     const status = activeGameSession.status;
     const mode = String(activeGameSession.game_mode || 'wheel').toLowerCase();
     const modeLabel = mode === 'marble' ? 'marble' : 'wheel';
-    const prize = activeGameSession.prize || '';
     let label = 'Active: "' + activeGameSession.keyword + '" · ' + modeLabel + ' · ' + status;
-    if(prize) label += ' · 🎁 ' + prize;
     if(status === 'open' && activeGameSession.ends_at){
       const left = Math.max(0, Math.ceil((new Date(activeGameSession.ends_at).getTime() - Date.now()) / 1000));
       label += ' · ' + left + 's left';
     }
     if(status === 'locked' || status === 'playing'){
-      label = (mode === 'marble' ? 'Marble race' : 'Wheel') + ' running on overlay…' + (prize ? ' · 🎁 ' + prize : '');
+      label = (mode === 'marble' ? 'Marble race' : 'Wheel') + ' running on overlay…';
     }
     st.textContent = label;
     if(lockBtn) lockBtn.style.display = status === 'open' ? 'inline-block' : 'none';
@@ -4740,7 +4738,7 @@ async function startGameSession(){
   activeGameSession = data;
   const modeLabel = gameMode === 'marble' ? 'marble race' : 'spin wheel';
   const who = entryFilter === 'subs' ? 'subs' : entryFilter === 'followers' ? 'followers' : 'anyone';
-  toast('Entry open (' + who + ') → ' + modeLabel + ' · 🎁 ' + prize + ' — type ' + keyword, '✓');
+  toast('Entry open (' + who + ') → ' + modeLabel + ' — type ' + keyword, '✓');
   ensureGameRealtime(login);
   refreshGameStatus();
 }

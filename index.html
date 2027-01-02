@@ -1046,15 +1046,19 @@
 
       <div class="panel" id="gameControlCard" style="display:none">
         <h3>Chat game 🎮</h3>
-        <p class="rail-note" style="margin:0 0 12px">Viewers type a keyword in Twitch or Kick chat to enter. When time is up (or you lock), the game runs on the overlay.</p>
+        <p class="rail-note" style="margin:0 0 12px">Viewers type a keyword in Twitch or Kick chat to enter. The overlay shows the prize during entry and when someone wins.</p>
         <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px">
           <label style="flex:1; min-width:110px">
             <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Keyword</div>
             <input id="gameKeyword" value="!join" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
           </label>
-          <label style="width:90px">
+          <label style="width:72px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Minutes</div>
+            <input id="gameMinutes" type="number" min="0" max="30" value="1" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+          </label>
+          <label style="width:72px">
             <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Seconds</div>
-            <input id="gameSeconds" type="number" min="10" max="300" value="60" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+            <input id="gameSeconds" type="number" min="0" max="59" value="0" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
           </label>
           <label style="width:90px">
             <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Max players</div>
@@ -1077,6 +1081,28 @@
               <option value="followers">Followers only</option>
             </select>
           </label>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px">
+          <label style="flex:1; min-width:160px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Game (for drops)</div>
+            <select id="gameSource" onchange="onGameSourceChange()" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+              <option value="osrs">Old School RuneScape</option>
+              <option value="rs3">RuneScape 3</option>
+              <option value="custom">Other / custom</option>
+            </select>
+          </label>
+          <label style="width:80px">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Amount</div>
+            <input id="gameRewardQty" type="number" min="1" max="9999" value="1" oninput="updateGamePrizePreview()" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px">
+          </label>
+        </div>
+        <div style="margin-bottom:12px">
+          <label style="display:block">
+            <div style="font-size:11px; color:var(--faint); margin-bottom:4px">Reward</div>
+            <select id="gameRewardPick" onchange="onGameRewardPickChange()" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px; margin-bottom:8px"></select>
+            <input id="gameRewardCustom" placeholder="Custom reward name" oninput="updateGamePrizePreview()" style="width:100%; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; padding:9px 11px; color:var(--text); font-size:14px; display:none">
+          </label>
+          <div id="gamePrizePreview" style="margin-top:8px; font-size:12.5px; color:var(--good); font-weight:700"></div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px">
           <button class="golive" id="gameStartBtn" onclick="startGameSession()">Start entry</button>
@@ -4409,6 +4435,85 @@ function renderYouLevel(){
 let activeGameSession = null;
 let gameStatusPoll = null;
 let gameRealtimeChan = null;
+
+// Drop catalogs by game — curated lists + Custom
+const GAME_REWARD_CATALOGS = {
+  osrs: {
+    label: 'Old School RuneScape',
+    items: [
+      'Dragon sword','Dragon scimitar','Dragon dagger','Dragon longsword','Dragon mace',
+      'Abyssal whip','Abyssal bludgeon','Abyssal dagger',
+      'Bandos chestplate','Bandos tassets','Bandos godsword',
+      'Armadyl crossbow','Armadyl godsword','Armadyl chestplate',
+      'Saradomin godsword','Zamorak godsword',
+      'Twisted bow','Scythe of vitur','Tumeken\'s shadow',
+      'Dragon claws','Voidwaker','Osmumten\'s fang',
+      'Primordial boots','Pegasian boots','Eternal boots',
+      'Amulet of torture','Necklace of anguish','Tormented bracelet',
+      'Bond','Old school bond','Cash stack (custom amount)'
+    ]
+  },
+  rs3: {
+    label: 'RuneScape 3',
+    items: [
+      'Bond','Treasure Hunter keys','Cosmetic override',
+      'Masterwork armour piece','T90 weapon','T92 weapon',
+      'Cash stack (custom amount)','Other (custom)'
+    ]
+  },
+  custom: {
+    label: 'Other',
+    items: ['Custom reward']
+  }
+};
+
+function onGameSourceChange(){
+  const src = (document.getElementById('gameSource') || {}).value || 'osrs';
+  const cat = GAME_REWARD_CATALOGS[src] || GAME_REWARD_CATALOGS.custom;
+  const pick = document.getElementById('gameRewardPick');
+  if(!pick) return;
+  pick.innerHTML = cat.items.map(i => `<option value="${esc(i)}">${esc(i)}</option>`).join('')
+    + '<option value="__custom__">Custom…</option>';
+  onGameRewardPickChange();
+}
+function onGameRewardPickChange(){
+  const pick = document.getElementById('gameRewardPick');
+  const custom = document.getElementById('gameRewardCustom');
+  if(!pick || !custom) return;
+  const isCustom = pick.value === '__custom__' || pick.value === 'Custom reward' || pick.value === 'Other (custom)' || /custom amount/i.test(pick.value);
+  custom.style.display = isCustom ? 'block' : 'none';
+  if(isCustom) custom.focus();
+  updateGamePrizePreview();
+}
+function getSelectedRewardName(){
+  const pick = document.getElementById('gameRewardPick');
+  const custom = document.getElementById('gameRewardCustom');
+  if(!pick) return '';
+  const v = pick.value;
+  if(v === '__custom__' || v === 'Custom reward' || v === 'Other (custom)' || /custom amount/i.test(v)){
+    return ((custom && custom.value) || '').trim() || 'Custom reward';
+  }
+  return v;
+}
+function getSelectedGameLabel(){
+  const src = (document.getElementById('gameSource') || {}).value || 'osrs';
+  return (GAME_REWARD_CATALOGS[src] && GAME_REWARD_CATALOGS[src].label) || src;
+}
+function buildPrizeLabel(){
+  const qty = Math.max(1, parseInt((document.getElementById('gameRewardQty') || {}).value, 10) || 1);
+  const name = getSelectedRewardName();
+  const game = getSelectedGameLabel();
+  if(!name) return '';
+  return qty + '× ' + name + ' · ' + game;
+}
+function updateGamePrizePreview(){
+  const el = document.getElementById('gamePrizePreview');
+  if(!el) return;
+  const label = buildPrizeLabel();
+  el.textContent = label ? ('Prize: ' + label) : '';
+}
+// init reward dropdown when DOM ready
+try{ setTimeout(() => { onGameSourceChange(); }, 0); }catch(e){}
 let lastGameStatusToast = '';
 
 function gameChannelLogin(){
@@ -4495,13 +4600,15 @@ async function refreshGameStatus(){
     const status = activeGameSession.status;
     const mode = String(activeGameSession.game_mode || 'wheel').toLowerCase();
     const modeLabel = mode === 'marble' ? 'marble' : 'wheel';
+    const prize = activeGameSession.prize || '';
     let label = 'Active: "' + activeGameSession.keyword + '" · ' + modeLabel + ' · ' + status;
+    if(prize) label += ' · 🎁 ' + prize;
     if(status === 'open' && activeGameSession.ends_at){
       const left = Math.max(0, Math.ceil((new Date(activeGameSession.ends_at).getTime() - Date.now()) / 1000));
       label += ' · ' + left + 's left';
     }
     if(status === 'locked' || status === 'playing'){
-      label = (mode === 'marble' ? 'Marble race' : 'Wheel') + ' running on overlay…';
+      label = (mode === 'marble' ? 'Marble race' : 'Wheel') + ' running on overlay…' + (prize ? ' · 🎁 ' + prize : '');
     }
     st.textContent = label;
     if(lockBtn) lockBtn.style.display = status === 'open' ? 'inline-block' : 'none';
@@ -4531,10 +4638,19 @@ async function startGameSession(){
   }catch(e){}
 
   const keyword = (document.getElementById('gameKeyword').value || '!join').trim();
-  const seconds = Math.max(10, Math.min(300, parseInt(document.getElementById('gameSeconds').value, 10) || 60));
+  const mins = Math.max(0, Math.min(30, parseInt((document.getElementById('gameMinutes') || {}).value, 10) || 0));
+  const secsPart = Math.max(0, Math.min(59, parseInt((document.getElementById('gameSeconds') || {}).value, 10) || 0));
+  let seconds = mins * 60 + secsPart;
+  if(seconds < 10) seconds = 10;
+  if(seconds > 1800) seconds = 1800;
   const maxPlayers = Math.max(2, Math.min(100, parseInt(document.getElementById('gameMax').value, 10) || 40));
   const gameMode = (document.getElementById('gameMode') || {}).value || 'wheel';
   const entryFilter = (document.getElementById('gameFilter') || {}).value || 'anyone';
+  const sourceGame = (document.getElementById('gameSource') || {}).value || 'osrs';
+  const rewardName = getSelectedRewardName();
+  const rewardQty = Math.max(1, parseInt((document.getElementById('gameRewardQty') || {}).value, 10) || 1);
+  const prize = buildPrizeLabel();
+  if(!rewardName || !prize){ toast('Pick a reward (or type a custom one)', '✕'); return; }
   const now = new Date();
   const ends = new Date(now.getTime() + seconds * 1000);
 
@@ -4559,23 +4675,57 @@ async function startGameSession(){
     entry_seconds: seconds,
     max_players: maxPlayers,
     started_at: now.toISOString(),
-    ends_at: ends.toISOString()
+    ends_at: ends.toISOString(),
+    prize: prize,
+    source_game: sourceGame,
+    reward_name: rewardName,
+    reward_amount: rewardQty
   };
   let { data, error } = await sb.from('game_sessions').insert(payload).select().single();
 
+  // If new prize columns aren't in the DB yet, retry without them and stash prize client-side
+  if(error && /prize|source_game|reward_name|reward_amount|column/i.test(error.message || '')){
+    const basic = {
+      streamer_id: authUid,
+      twitch_login: login,
+      keyword,
+      game_mode: gameMode,
+      entry_filter: entryFilter,
+      status: 'open',
+      entry_seconds: seconds,
+      max_players: maxPlayers,
+      started_at: now.toISOString(),
+      ends_at: ends.toISOString()
+    };
+    const retry = await sb.from('game_sessions').insert(basic).select().single();
+    data = retry.data; error = retry.error;
+    if(data){
+      data.prize = prize;
+      data.source_game = sourceGame;
+      data.reward_name = rewardName;
+      data.reward_amount = rewardQty;
+      // best-effort persist if columns exist partially
+      try{
+        await sb.from('game_sessions').update({ prize, source_game: sourceGame, reward_name: rewardName, reward_amount: rewardQty }).eq('id', data.id);
+      }catch(e){}
+      console.warn('game_sessions missing prize columns — add prize text, source_game, reward_name, reward_amount in Supabase for full support');
+    }
+  }
+
   if(error){ toast('Could not start: ' + error.message, '✕'); return; }
 
-  // Force mode write (covers schema cache / partial defaults)
+  // Force mode + prize write (covers schema cache / partial defaults)
   if(data && data.id){
     const { data: updated, error: uerr } = await sb.from('game_sessions')
-      .update({ game_mode: gameMode, entry_filter: entryFilter })
+      .update({ game_mode: gameMode, entry_filter: entryFilter, prize, source_game: sourceGame, reward_name: rewardName, reward_amount: rewardQty })
       .eq('id', data.id)
       .select()
       .single();
     if(!uerr && updated) data = updated;
-    if(uerr) console.warn('game_mode update', uerr);
+    if(uerr) console.warn('game_mode/prize update', uerr);
+    if(!data.prize) data.prize = prize;
   }
-  console.log('game session started', data && data.game_mode, data);
+  console.log('game session started', data && data.game_mode, data && data.prize, data);
 
   if(entryFilter === 'followers' && followerIds.length){
     // Insert in chunks
@@ -4590,7 +4740,7 @@ async function startGameSession(){
   activeGameSession = data;
   const modeLabel = gameMode === 'marble' ? 'marble race' : 'spin wheel';
   const who = entryFilter === 'subs' ? 'subs' : entryFilter === 'followers' ? 'followers' : 'anyone';
-  toast('Entry open (' + who + ') → ' + modeLabel + ' — type ' + keyword, '✓');
+  toast('Entry open (' + who + ') → ' + modeLabel + ' · 🎁 ' + prize + ' — type ' + keyword, '✓');
   ensureGameRealtime(login);
   refreshGameStatus();
 }

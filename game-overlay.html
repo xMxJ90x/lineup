@@ -118,6 +118,7 @@
   <div class="ptitle">Line<span>up</span> entry</div>
   <div class="psub" id="panelSub">Type keyword in Twitch or Kick chat</div>
   <div class="kw"><span>Keyword</span><b id="kwVal">—</b></div>
+  <div class="kw" id="prizeRow" style="display:none"><span>🎁 Prize</span><b id="prizeVal" style="color:#3DDC97">—</b></div>
   <div class="stats">
     <div class="stat"><b id="timerVal">0:00</b><span>time left</span></div>
     <div class="stat"><b class="g" id="countVal">0</b><span>entered</span></div>
@@ -138,6 +139,7 @@
 <div id="winner">
   <div class="lbl">Winner</div>
   <div class="nm" id="winnerName">—</div>
+  <div class="lbl" id="winnerPrize" style="margin-top:10px; color:#3DDC97; font-size:14px; font-weight:700; display:none"></div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -477,6 +479,19 @@ function applySession(s){
   }
 }
 
+function sessionPrize(s){
+  s = s || session;
+  if(!s) return '';
+  if(s.prize) return String(s.prize);
+  if(s.reward_name){
+    const q = s.reward_amount || 1;
+    const g = s.source_game === 'osrs' ? 'Old School RuneScape'
+      : s.source_game === 'rs3' ? 'RuneScape 3'
+      : (s.source_game || '');
+    return q + '× ' + s.reward_name + (g ? ' · ' + g : '');
+  }
+  return '';
+}
 function showPanel(){
   panel.classList.add('show');
   $('kwVal').textContent = session.keyword || '!join';
@@ -485,6 +500,16 @@ function showPanel(){
   const f = session.entry_filter || 'anyone';
   const fLabel = f === 'subs' ? 'Subs' : f === 'followers' ? 'Followers' : 'Anyone';
   $('panelSub').textContent = modeLabel + ' · ' + fLabel;
+  const prize = sessionPrize(session);
+  const prizeRow = $('prizeRow');
+  if(prizeRow){
+    if(prize){
+      prizeRow.style.display = 'flex';
+      $('prizeVal').textContent = prize;
+    } else {
+      prizeRow.style.display = 'none';
+    }
+  }
   renderEntries();
 }
 
@@ -554,11 +579,15 @@ async function lockAndPlay(){
 
   const ready = document.getElementById('readyFlash');
   const readyMode = document.getElementById('readyMode');
+  const prize = sessionPrize(session);
   if(ready){
     ready.classList.add('show');
-    if(readyMode) readyMode.textContent = (mode === 'marble' ? 'MARBLE RACE' : 'SPIN WHEEL') + ' · ' + players.length + ' players';
+    if(readyMode){
+      readyMode.innerHTML = (mode === 'marble' ? 'MARBLE RACE' : 'SPIN WHEEL') + ' · ' + players.length + ' players'
+        + (prize ? '<br><span style="color:#3DDC97;font-size:0.55em;font-weight:800">🎁 ' + escapeHtml(prize) + '</span>' : '');
+    }
   }
-  setStatus((mode === 'marble' ? 'MARBLE' : 'WHEEL') + ' starting · ' + players.length + ' players');
+  setStatus((mode === 'marble' ? 'MARBLE' : 'WHEEL') + ' starting · ' + players.length + ' players' + (prize ? ' · ' + prize : ''));
 
   setTimeout(() => {
     if(ready) ready.classList.remove('show');
@@ -599,6 +628,12 @@ async function cancelSession(){
 
 function showWinner(name){
   $('winnerName').textContent = name;
+  const prize = sessionPrize(session);
+  const wp = $('winnerPrize');
+  if(wp){
+    if(prize){ wp.style.display = 'block'; wp.textContent = '🎁 wins ' + prize; }
+    else { wp.style.display = 'none'; wp.textContent = ''; }
+  }
   winnerEl.classList.add('show');
   setTimeout(() => {
     winnerEl.classList.remove('show');

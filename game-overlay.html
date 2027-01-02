@@ -473,16 +473,36 @@ function applySession(s){
     if((s.entry_filter||'') === 'followers') loadAllowlist(s.id);
     else allowSet = null;
     startTimer();
-    setStatus('Entry open · mode=' + (s.game_mode||'wheel') + ' · kw=' + (s.keyword||''));
+    setStatus('Entry open · mode=' + sessionMode(s) + (sessionPrize(s) ? ' · 🎁 ' + sessionPrize(s) : '') + ' · kw=' + (s.keyword||''));
   } else if(s.status === 'locked' || s.status === 'playing'){
     if(!spinning) lockAndPlay();
   }
 }
 
+function parseGameMode(raw){
+  raw = String(raw || 'wheel');
+  let prize = '';
+  let mode = raw;
+  const marker = '||PRIZE||';
+  const idx = raw.indexOf(marker);
+  if(idx >= 0){
+    mode = raw.slice(0, idx) || 'wheel';
+    prize = raw.slice(idx + marker.length).trim();
+  }
+  mode = mode.toLowerCase().trim();
+  if(mode === 'marbles' || mode === 'race' || mode === 'marble-race') mode = 'marble';
+  if(mode !== 'marble') mode = 'wheel';
+  return { mode, prize };
+}
+function sessionMode(s){
+  return parseGameMode((s || session || {}).game_mode).mode;
+}
 function sessionPrize(s){
   s = s || session;
   if(!s) return '';
   if(s.prize) return String(s.prize);
+  const parsed = parseGameMode(s.game_mode);
+  if(parsed.prize) return parsed.prize;
   if(s.reward_name){
     const q = s.reward_amount || 1;
     const g = s.source_game === 'osrs' ? 'Old School RuneScape'
@@ -495,7 +515,7 @@ function sessionPrize(s){
 function showPanel(){
   panel.classList.add('show');
   $('kwVal').textContent = session.keyword || '!join';
-  const mode = String(session.game_mode||'wheel').toLowerCase();
+  const mode = sessionMode(session);
   const modeLabel = mode === 'marble' ? 'Marble race' : 'Spin wheel';
   const f = session.entry_filter || 'anyone';
   const fLabel = f === 'subs' ? 'Subs' : f === 'followers' ? 'Followers' : 'Anyone';
@@ -562,7 +582,9 @@ async function lockAndPlay(){
   try{ await sb.from('game_sessions').update({ status:'locked' }).eq('id', session.id); }catch(e){}
 
   const players = entries.slice(0, session.max_players || 50);
-  setStatus('LOCK · players=' + players.length + ' · mode=' + (session.game_mode||'?'));
+  let mode = sessionMode(session);
+  const prize = sessionPrize(session);
+  setStatus('LOCK · players=' + players.length + ' · mode=' + mode + (prize ? ' · 🎁 ' + prize : ''));
 
   if(!players.length){
     setStatus('No players — ending session');
@@ -571,15 +593,11 @@ async function lockAndPlay(){
     return;
   }
 
-  let mode = String(session.game_mode || 'wheel').toLowerCase().trim();
-  if(mode === 'marbles' || mode === 'race' || mode === 'marble-race') mode = 'marble';
-
   panel.classList.remove('show');
   spinning = true;
 
   const ready = document.getElementById('readyFlash');
   const readyMode = document.getElementById('readyMode');
-  const prize = sessionPrize(session);
   if(ready){
     ready.classList.add('show');
     if(readyMode){

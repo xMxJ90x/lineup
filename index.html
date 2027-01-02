@@ -4598,7 +4598,8 @@ async function refreshGameStatus(){
 
   if(activeGameSession){
     const status = activeGameSession.status;
-    const mode = String(activeGameSession.game_mode || 'wheel').toLowerCase();
+    let mode = String(activeGameSession.game_mode || 'wheel').toLowerCase();
+    if(mode.indexOf('||prize||') >= 0) mode = mode.split('||prize||')[0];
     const modeLabel = mode === 'marble' ? 'marble' : 'wheel';
     let label = 'Active: "' + activeGameSession.keyword + '" · ' + modeLabel + ' · ' + status;
     if(status === 'open' && activeGameSession.ends_at){
@@ -4663,67 +4664,39 @@ async function startGameSession(){
     }
   }
 
+  // Encode prize into game_mode so the overlay always gets it (works even without prize columns)
+  // Format: "wheel||PRIZE||1× Dragon dagger · Old School RuneScape"
+  const gameModeStored = prize ? (gameMode + '||PRIZE||' + prize) : gameMode;
+
   const payload = {
     streamer_id: authUid,
     twitch_login: login,
     keyword,
-    game_mode: gameMode,
+    game_mode: gameModeStored,
     entry_filter: entryFilter,
     status: 'open',
     entry_seconds: seconds,
     max_players: maxPlayers,
     started_at: now.toISOString(),
-    ends_at: ends.toISOString(),
-    prize: prize,
-    source_game: sourceGame,
-    reward_name: rewardName,
-    reward_amount: rewardQty
+    ends_at: ends.toISOString()
   };
   let { data, error } = await sb.from('game_sessions').insert(payload).select().single();
 
-  // If new prize columns aren't in the DB yet, retry without them and stash prize client-side
-  if(error && /prize|source_game|reward_name|reward_amount|column/i.test(error.message || '')){
-    const basic = {
-      streamer_id: authUid,
-      twitch_login: login,
-      keyword,
-      game_mode: gameMode,
-      entry_filter: entryFilter,
-      status: 'open',
-      entry_seconds: seconds,
-      max_players: maxPlayers,
-      started_at: now.toISOString(),
-      ends_at: ends.toISOString()
-    };
-    const retry = await sb.from('game_sessions').insert(basic).select().single();
-    data = retry.data; error = retry.error;
-    if(data){
-      data.prize = prize;
-      data.source_game = sourceGame;
-      data.reward_name = rewardName;
-      data.reward_amount = rewardQty;
-      // best-effort persist if columns exist partially
-      try{
-        await sb.from('game_sessions').update({ prize, source_game: sourceGame, reward_name: rewardName, reward_amount: rewardQty }).eq('id', data.id);
-      }catch(e){}
-      console.warn('game_sessions missing prize columns — add prize text, source_game, reward_name, reward_amount in Supabase for full support');
-    }
-  }
-
   if(error){ toast('Could not start: ' + error.message, '✕'); return; }
 
-  // Force mode + prize write (covers schema cache / partial defaults)
+  // Force mode write (covers schema cache / partial defaults)
   if(data && data.id){
     const { data: updated, error: uerr } = await sb.from('game_sessions')
-      .update({ game_mode: gameMode, entry_filter: entryFilter, prize, source_game: sourceGame, reward_name: rewardName, reward_amount: rewardQty })
+      .update({ game_mode: gameModeStored, entry_filter: entryFilter })
       .eq('id', data.id)
       .select()
       .single();
     if(!uerr && updated) data = updated;
-    if(uerr) console.warn('game_mode/prize update', uerr);
-    if(!data.prize) data.prize = prize;
+    if(uerr) console.warn('game_mode update', uerr);
   }
-  console.log('game session started', data && data.game_mode, data && data.prize, data);
+  // Keep a clean mode on the client object for status labels
+  if(data){ data.game_mode = gameMode; data.prize = prize; }
+  console.log('game session started', gameMode, prize, data);
 
   if(entryFilter === 'followers' && followerIds.length){
     // Insert in chunks

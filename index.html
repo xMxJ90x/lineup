@@ -4500,17 +4500,18 @@ function getSelectedGameLabel(){
   return (GAME_REWARD_CATALOGS[src] && GAME_REWARD_CATALOGS[src].label) || src;
 }
 function buildPrizeLabel(){
+  // Overlay only shows the reward — game title is obvious from the stream
   const qty = Math.max(1, parseInt((document.getElementById('gameRewardQty') || {}).value, 10) || 1);
   const name = getSelectedRewardName();
-  const game = getSelectedGameLabel();
   if(!name) return '';
-  return qty + '× ' + name + ' · ' + game;
+  return qty + '× ' + name;
 }
 function updateGamePrizePreview(){
   const el = document.getElementById('gamePrizePreview');
   if(!el) return;
   const label = buildPrizeLabel();
-  el.textContent = label ? ('Prize: ' + label) : '';
+  const game = getSelectedGameLabel();
+  el.textContent = label ? ('Prize: ' + label + (game ? ' · ' + game : '')) : '';
 }
 // init reward dropdown when DOM ready
 try{ setTimeout(() => { onGameSourceChange(); }, 0); }catch(e){}

@@ -515,18 +515,22 @@ function parseGameMode(raw){
 function sessionMode(s){
   return parseGameMode((s || session || {}).game_mode).mode;
 }
+function cleanPrizeText(p){
+  p = String(p || '').trim();
+  if(!p) return '';
+  // Strip game suffix if present (stream already shows the game)
+  p = p.replace(/\s*[·•\-–—]\s*(Old School RuneScape|RuneScape 3|OSRS|RS3)\s*$/i, '');
+  return p.trim();
+}
 function sessionPrize(s){
   s = s || session;
   if(!s) return '';
-  if(s.prize) return String(s.prize);
+  if(s.prize) return cleanPrizeText(s.prize);
   const parsed = parseGameMode(s.game_mode);
-  if(parsed.prize) return parsed.prize;
+  if(parsed.prize) return cleanPrizeText(parsed.prize);
   if(s.reward_name){
     const q = s.reward_amount || 1;
-    const g = s.source_game === 'osrs' ? 'Old School RuneScape'
-      : s.source_game === 'rs3' ? 'RuneScape 3'
-      : (s.source_game || '');
-    return q + '× ' + s.reward_name + (g ? ' · ' + g : '');
+    return q + '× ' + s.reward_name;
   }
   return '';
 }
